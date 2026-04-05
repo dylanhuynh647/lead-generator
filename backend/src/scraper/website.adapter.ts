@@ -53,6 +53,22 @@ export class WebsiteAdapter {
     return Math.max(1, Math.min(12, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 5)));
   }
 
+  private async fetchWithRetry(url: string, init: RequestInit, attempts = 2): Promise<Response> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        lastError = err;
+        if (attempt < attempts) {
+          const backoffMs = 250 * attempt;
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
   async searchAndCrawl(queryOrSeed: string): Promise<WebsiteLeadPayload[]> {
     const raw = queryOrSeed.trim();
     if (!raw) return [];
@@ -151,11 +167,28 @@ export class WebsiteAdapter {
     };
 
     const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(prependHints(query))}`;
-    const res = await fetch(searchUrl, {
-      headers: { 'User-Agent': this.scraper.getUserAgent() },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(20_000),
-    });
+    let res: Response | null = null;
+    try {
+      res = await this.fetchWithRetry(
+        searchUrl,
+        {
+          headers: { 'User-Agent': this.scraper.getUserAgent() },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20_000),
+        },
+        2,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Domain discovery search failed (network) for query "${query}": ${message}`);
+      await this.scraper.addComplianceDecision(
+        `search:${query}`,
+        false,
+        'domain_discovery_network_error',
+      );
+      return this.discoverFromBing(prependHints(query));
+    }
+
     if (!res.ok) {
       this.logger.warn(`Domain discovery search failed (${res.status}) for query: ${query}`);
       await this.scraper.addComplianceDecision(
@@ -205,11 +238,15 @@ export class WebsiteAdapter {
   private async discoverFromBing(query: string): Promise<string[]> {
     const searchUrl = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
     try {
-      const res = await fetch(searchUrl, {
-        headers: { 'User-Agent': this.scraper.getUserAgent() },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(20_000),
-      });
+      const res = await this.fetchWithRetry(
+        searchUrl,
+        {
+          headers: { 'User-Agent': this.scraper.getUserAgent() },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20_000),
+        },
+        2,
+      );
       if (!res.ok) return [];
       const html = await res.text();
       return this.extractSeedsFromSearchHtml(html, 'https://www.bing.com');
@@ -222,11 +259,15 @@ export class WebsiteAdapter {
     const sourceUrl = `http://www.bing.com/search?q=${encodeURIComponent(query)}`;
     const jinaUrl = `https://r.jina.ai/${sourceUrl}`;
     try {
-      const res = await fetch(jinaUrl, {
-        headers: { 'User-Agent': this.scraper.getUserAgent() },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(20_000),
-      });
+      const res = await this.fetchWithRetry(
+        jinaUrl,
+        {
+          headers: { 'User-Agent': this.scraper.getUserAgent() },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20_000),
+        },
+        2,
+      );
       if (!res.ok) return [];
       const text = await res.text();
       const urls = text.match(/https?:\/\/[^\s\])>]+/g) ?? [];

@@ -504,13 +504,23 @@ export class Tier2AgentService {
     }
 
     await this.scraper.perDomainDelay();
-    const res = await fetch(normalized, {
-      headers: {
-        'User-Agent': this.scraper.getUserAgent(),
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(12_000),
-    });
+    let res: Response;
+    try {
+      res = await this.fetchWithRetry(
+        normalized,
+        {
+          headers: {
+            'User-Agent': this.scraper.getUserAgent(),
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(12_000),
+        },
+        2,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`network_fetch_failed:${message}`);
+    }
 
     if (!res.ok) {
       throw new Error(`http_${res.status}`);
@@ -662,22 +672,32 @@ export class Tier2AgentService {
       throw new Error('OpenRouter API key not configured');
     }
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: this.model,
-        messages,
-        tools: this.toolDefinitions(),
-        tool_choice: 'auto',
-        temperature: 0.1,
-        max_tokens: 800,
-      }),
-      signal: AbortSignal.timeout(Math.max(1_500, Math.min(remainingMs, 15_000))),
-    });
+    let response: Response;
+    try {
+      response = await this.fetchWithRetry(
+        'https://openrouter.ai/api/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: this.model,
+            messages,
+            tools: this.toolDefinitions(),
+            tool_choice: 'auto',
+            temperature: 0.1,
+            max_tokens: 800,
+          }),
+          signal: AbortSignal.timeout(Math.max(1_500, Math.min(remainingMs, 15_000))),
+        },
+        2,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`openrouter_fetch_failed:${message}`);
+    }
 
     const text = await response.text();
     const parsed = parseJsonObject(text);
@@ -717,6 +737,22 @@ export class Tier2AgentService {
       toolCalls,
       tokensUsed: tokensFromHeaders ?? usageFromBody,
     };
+  }
+
+  private async fetchWithRetry(url: string, init: RequestInit, attempts = 2): Promise<Response> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        lastError = err;
+        if (attempt < attempts) {
+          const backoffMs = 200 * attempt;
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   private extractTokenUsageFromHeaders(headers: Headers): number | null {

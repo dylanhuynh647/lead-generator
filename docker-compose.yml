@@ -1,0 +1,117 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-leadgen}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-leadgen}
+      POSTGRES_DB: ${POSTGRES_DB:-leadgen}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-leadgen} -d ${POSTGRES_DB:-leadgen}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    command: npm run start:dev
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-leadgen}:${POSTGRES_PASSWORD:-leadgen}@db:5432/${POSTGRES_DB:-leadgen}
+      REDIS_URL: redis://redis:6379
+      BACKEND_PORT: 4000
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      SCRAPER_REQUIRE_DOMAIN_ALLOWLIST: ${SCRAPER_REQUIRE_DOMAIN_ALLOWLIST:-false}
+      SCRAPER_REQUIRE_TERMS_ALLOW: ${SCRAPER_REQUIRE_TERMS_ALLOW:-false}
+      AI_MODEL: ${AI_MODEL:-qwen-plus}
+      TIER2_ENABLED: ${TIER2_ENABLED:-true}
+      TIER2_MAX_CONCURRENCY: ${TIER2_MAX_CONCURRENCY:-2}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-8}
+      AGENT_TIMEOUT_MS: ${AGENT_TIMEOUT_MS:-30000}
+      AGENT_SYSTEM_PROMPT_OVERRIDE: ${AGENT_SYSTEM_PROMPT_OVERRIDE:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - backend_node_modules:/app/node_modules
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    command: npm run start:worker:dev
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-leadgen}:${POSTGRES_PASSWORD:-leadgen}@db:5432/${POSTGRES_DB:-leadgen}
+      REDIS_URL: redis://redis:6379
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      SCRAPER_REQUIRE_DOMAIN_ALLOWLIST: ${SCRAPER_REQUIRE_DOMAIN_ALLOWLIST:-false}
+      SCRAPER_REQUIRE_TERMS_ALLOW: ${SCRAPER_REQUIRE_TERMS_ALLOW:-false}
+      AI_MODEL: ${AI_MODEL:-qwen-plus}
+      TIER2_ENABLED: ${TIER2_ENABLED:-true}
+      TIER2_MAX_CONCURRENCY: ${TIER2_MAX_CONCURRENCY:-2}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-8}
+      AGENT_TIMEOUT_MS: ${AGENT_TIMEOUT_MS:-30000}
+      AGENT_SYSTEM_PROMPT_OVERRIDE: ${AGENT_SYSTEM_PROMPT_OVERRIDE:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - backend_node_modules:/app/node_modules
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    command: npm run dev
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+      API_INTERNAL_URL: http://backend:4000
+    depends_on:
+      - backend
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+      - frontend_next_cache:/app/.next
+
+volumes:
+  pgdata:
+  backend_node_modules:
+  frontend_node_modules:
+  frontend_next_cache:

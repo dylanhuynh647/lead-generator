@@ -24,6 +24,18 @@ const FREE_EMAIL_DOMAINS = new Set(
   ].map((d) => d.toLowerCase()),
 );
 
+const RESERVED_OR_FAKE_DOMAINS = new Set(
+  [
+    'example.com',
+    'example.org',
+    'example.net',
+    'example.edu',
+    'test.com',
+    'invalid',
+    'localhost',
+  ].map((d) => d.toLowerCase()),
+);
+
 export function extractEmailDomain(email: string): string | null {
   const trimmed = email.trim().toLowerCase();
   const at = trimmed.indexOf('@');
@@ -34,6 +46,8 @@ export function extractEmailDomain(email: string): string | null {
 export function isBusinessEmail(email: string): boolean {
   const domain = extractEmailDomain(email);
   if (!domain) return false;
+  if (RESERVED_OR_FAKE_DOMAINS.has(domain)) return false;
+  if (domain.endsWith('.example')) return false;
   return !FREE_EMAIL_DOMAINS.has(domain);
 }
 

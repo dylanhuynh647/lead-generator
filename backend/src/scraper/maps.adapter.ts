@@ -25,6 +25,10 @@ export class MapsAdapter {
     return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 60_000);
   }
 
+  private perListingCrawlTimeoutMs(): number {
+    return Number(this.config.get('SCRAPER_MAPS_PER_LISTING_TIMEOUT_MS') ?? 12_000);
+  }
+
   /**
    * @param query free-text e.g. "wholesale food distributors Toronto"
    */
@@ -152,14 +156,30 @@ export class MapsAdapter {
             continue;
           }
 
-          const siteLead = await this.website.crawlFromSeed(extracted.website, {
-            sourceType: LeadSourceType.GOOGLE_MAPS,
-            sourceUrl: placeUrl,
-            searchQuery: q,
-            companyNameHint: companyName,
-            locationHint: extracted.location || undefined,
-          });
-          if (siteLead) leads.push(siteLead);
+          const boundedLead = await withTimeout(
+            this.website.crawlFromSeed(extracted.website, {
+              sourceType: LeadSourceType.GOOGLE_MAPS,
+              sourceUrl: placeUrl,
+              searchQuery: q,
+              companyNameHint: companyName,
+              locationHint: extracted.location || undefined,
+            }),
+            this.perListingCrawlTimeoutMs(),
+          ).catch(() => null);
+          if (boundedLead) {
+            leads.push(boundedLead);
+          } else {
+            leads.push({
+              companyName,
+              domain: null,
+              emails: [],
+              consentBasisUrl: placeUrl,
+              sourceUrl: placeUrl,
+              initialSummary: `Google Maps listing captured for query: ${q}`,
+              location: extracted.location || undefined,
+              sourceType: LeadSourceType.GOOGLE_MAPS,
+            });
+          }
         } catch (err) {
           this.logger.warn(`Maps place scrape failed: ${err instanceof Error ? err.message : err}`);
         }
@@ -189,4 +209,16 @@ function registrableNameFromUrl(placeUrl: string): string {
     /* skip */
   }
   return 'Unknown business';
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let handle: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (handle) clearTimeout(handle);
+  }
 }

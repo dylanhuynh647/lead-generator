@@ -8,7 +8,7 @@ import { AgentRunLog, AgentRunStep } from '../entities/agent-run-log.entity';
 import { AgentRunOutcome, LeadSourceType } from '../entities/enums';
 import { Lead } from '../entities/lead.entity';
 import { ProductProfile } from '../entities/product-profile.entity';
-import { resolveAiModel, resolveOpenRouterApiKey } from '../qwen/openrouter.config';
+import { resolveAiBackupModel, resolveAiBaseUrl, resolveAiModel, resolveOpenRouterApiKey } from '../ai/ai.config';
 import { extractEmailsFromText } from './extract-emails';
 import { parseHtmlPage } from './html.util';
 import { ScraperService } from './scraper.service';
@@ -94,7 +94,9 @@ Rules:
 export class Tier2AgentService {
   private readonly logger = new Logger(Tier2AgentService.name);
   private readonly apiKey: string;
+  private readonly aiBaseUrl: string;
   private readonly model: string;
+  private readonly backupModel: string;
   private readonly maxToolCalls: number;
   private readonly timeoutMs: number;
   private readonly maxConcurrentRuns: number;
@@ -110,16 +112,16 @@ export class Tier2AgentService {
     private readonly leads: Repository<Lead>,
   ) {
     this.apiKey = resolveOpenRouterApiKey(this.config);
+    this.aiBaseUrl = resolveAiBaseUrl(this.config);
     this.model = resolveAiModel(this.config);
+    this.backupModel = resolveAiBackupModel(this.config);
     this.maxToolCalls = clampInt(this.config.get('AGENT_MAX_TOOL_CALLS'), 8, 1, 20);
     this.timeoutMs = clampInt(this.config.get('AGENT_TIMEOUT_MS'), 30_000, 3_000, 120_000);
     this.maxConcurrentRuns = clampInt(this.config.get('TIER2_MAX_CONCURRENCY'), 2, 1, 12);
     const override = (this.config.get<string>('AGENT_SYSTEM_PROMPT_OVERRIDE') ?? '').trim();
     this.systemPrompt = override || DEFAULT_SYSTEM_PROMPT;
 
-    if (!this.apiKey) {
-      this.logger.warn('OpenRouter API key not configured for Tier 2 agent. Agent runs will auto-skip.');
-    }
+    this.logger.log(`Tier 2 agent configured for model ${this.model} (backup=${this.backupModel}) via ${this.aiBaseUrl}`);
   }
 
   async run(input: AgentRunExecutionInput): Promise<AgentRunExecutionResult> {
@@ -668,42 +670,56 @@ export class Tier2AgentService {
     toolCalls: ChatToolCall[];
     tokensUsed: number | null;
   }> {
-    if (!this.apiKey) {
-      throw new Error('OpenRouter API key not configured');
-    }
+    const models = Array.from(new Set([this.model, this.backupModel].filter((m) => String(m).trim().length > 0)));
+    let parsed: any = {};
+    let response: Response | null = null;
+    let lastError: unknown = null;
 
-    let response: Response;
-    try {
-      response = await this.fetchWithRetry(
-        'https://openrouter.ai/api/v1/chat/completions',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-            'Content-Type': 'application/json',
+    for (const [index, model] of models.entries()) {
+      try {
+        response = await this.fetchWithRetry(
+          `${this.aiBaseUrl}/chat/completions`,
+          {
+            method: 'POST',
+            headers: {
+              ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model,
+              messages,
+              tools: this.toolDefinitions(),
+              tool_choice: 'auto',
+              temperature: 0.1,
+              max_tokens: 800,
+            }),
+            signal: AbortSignal.timeout(Math.max(1_500, Math.min(remainingMs, 15_000))),
           },
-          body: JSON.stringify({
-            model: this.model,
-            messages,
-            tools: this.toolDefinitions(),
-            tool_choice: 'auto',
-            temperature: 0.1,
-            max_tokens: 800,
-          }),
-          signal: AbortSignal.timeout(Math.max(1_500, Math.min(remainingMs, 15_000))),
-        },
-        2,
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new Error(`openrouter_fetch_failed:${message}`);
+          2,
+        );
+
+        const text = await response.text();
+        parsed = parseJsonObject(text);
+        if (!response.ok) {
+          const parsedObj = asRecord(parsed);
+          const parsedError = asRecord(parsedObj.error);
+          const message = String(parsedError.message ?? parsedObj.message ?? `AI HTTP ${response.status}`);
+          throw new Error(message);
+        }
+        break;
+      } catch (err) {
+        lastError = err;
+        response = null;
+        if (index < models.length - 1) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.warn(`Tier 2 model ${model} failed, trying backup (${message})`);
+        }
+      }
     }
 
-    const text = await response.text();
-    const parsed = parseJsonObject(text);
-    if (!response.ok) {
-      const message = String(parsed?.error?.message ?? parsed?.message ?? `OpenRouter HTTP ${response.status}`);
-      throw new Error(message);
+    if (!response) {
+      const message = lastError instanceof Error ? lastError.message : String(lastError);
+      throw new Error(`ai_fetch_failed:${message}`);
     }
 
     const messageObj = asRecord(parsed?.choices?.[0]?.message);

@@ -40,7 +40,7 @@ export class CreateLeadDto {
   @IsUrl({ require_tld: false })
   contactUrl?: string;
 
-  /** Raw scraped blurb; overwritten after Qwen enrichment. */
+  /** Raw scraped blurb; overwritten after AI enrichment. */
   @IsOptional()
   @IsString()
   initialSummary?: string;

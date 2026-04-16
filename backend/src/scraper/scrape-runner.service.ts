@@ -4,7 +4,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { filterBusinessEmails } from '../common/email-blocklist';
 import { LeadSourceType } from '../entities/enums';
-import { QwenService } from '../qwen/qwen.service';
 import { ProductProfile } from '../entities/product-profile.entity';
 import { ScrapeJob } from '../entities/scrape-job.entity';
 import { LeadsService } from '../leads/leads.service';
@@ -26,6 +25,26 @@ export type ScrapeExecutionResult = {
 @Injectable()
 export class ScrapeRunnerService {
   private readonly logger = new Logger(ScrapeRunnerService.name);
+
+  private isHardWholesaleRejection(reason: string): boolean {
+    return [
+      'blacklisted_finance_crypto_for_physical_wholesale',
+      'outside_vertical_food_signal',
+      'consumer_or_nonbusiness_signal',
+    ].includes(reason);
+  }
+
+  private isPhysicalWholesaleTarget(profile: ProductProfile | null): boolean {
+    if (!profile) return false;
+    const text = [profile.productName, profile.productCategory ?? '', ...(profile.targetIndustries ?? []), ...(profile.fitKeywords ?? [])]
+      .join(' ')
+      .toLowerCase();
+
+    const physicalSignals = /(apparel|clothing|garment|fashion|textile|uniform|retail|wholesale|private\s*label|consumer\s*goods|merchandise|footwear|shoes)/i;
+    const digitalSignals = /(software|saas|platform|api|cloud|it\s*services|consulting|automation|fintech|crypto|blockchain|web3)/i;
+
+    return physicalSignals.test(text) && !digitalSignals.test(text);
+  }
 
   private matchesTargetRegion(location: string | undefined, profile: ProductProfile | null): boolean {
     const regions = (profile?.targetRegions ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
@@ -93,7 +112,6 @@ export class ScrapeRunnerService {
     private readonly maps: MapsAdapter,
     private readonly directory: DirectoryAdapter,
     private readonly leads: LeadsService,
-    private readonly qwen: QwenService,
     private readonly tier2Agent: Tier2AgentService,
     private readonly config: ConfigService,
     @InjectRepository(ProductProfile)
@@ -139,20 +157,17 @@ export class ScrapeRunnerService {
     let tier1SuccessCount = 0;
     let tier2SuccessCount = 0;
     let tier2SkipCount = 0;
+    const directCandidates: WebsiteLeadPayload[] = [];
 
     for (const payload of payloads) {
       const businessEmails = filterBusinessEmails(payload.emails ?? []);
       if (businessEmails.length > 0) {
-        const result = await this.persistLead({ ...payload, emails: businessEmails }, profile);
-        if (result.persisted) {
-          leadsFound++;
-          tier1SuccessCount++;
-          maxScore = Math.max(maxScore, result.score);
-        }
+        directCandidates.push({ ...payload, emails: businessEmails });
         continue;
       }
 
       if (!tier2Enabled) {
+        directCandidates.push(payload);
         tier2SkipCount++;
         continue;
       }
@@ -171,7 +186,18 @@ export class ScrapeRunnerService {
         tier2SuccessCount++;
         maxScore = Math.max(maxScore, agentResult.score);
       } else {
+        directCandidates.push(payload);
         tier2SkipCount++;
+      }
+    }
+
+    if (directCandidates.length > 0) {
+      const tier1Results = await this.persistLeadsBatch(directCandidates, profile);
+      for (const result of tier1Results) {
+        if (!result.persisted) continue;
+        leadsFound++;
+        tier1SuccessCount++;
+        maxScore = Math.max(maxScore, result.score);
       }
     }
 
@@ -184,12 +210,26 @@ export class ScrapeRunnerService {
     };
   }
 
+  private async persistLeadsBatch(
+    payloads: WebsiteLeadPayload[],
+    profile: ProductProfile | null,
+  ): Promise<Array<{ persisted: boolean; score: number; leadId?: string }>> {
+    if (!payloads.length) return [];
+
+    const out: Array<{ persisted: boolean; score: number; leadId?: string }> = [];
+    for (const payload of payloads) {
+      out.push(await this.persistLead(payload, profile));
+    }
+    return out;
+  }
+
   private async runMaps(query: string, profile: ProductProfile | null): Promise<ScrapeExecutionResult> {
     const payloads = await this.maps.searchToLeads(query);
+    const results = await this.persistLeadsBatch(payloads, profile);
+
     let n = 0;
     let maxScore = 0;
-    for (const p of payloads) {
-      const result = await this.persistLead(p, profile);
+    for (const result of results) {
       if (result.persisted) {
         n++;
         maxScore = Math.max(maxScore, result.score);
@@ -238,25 +278,24 @@ export class ScrapeRunnerService {
     profile: ProductProfile | null,
   ): Promise<{ persisted: boolean; score: number; leadId?: string }> {
     const businessEmails = filterBusinessEmails(p.emails ?? []);
-    if (!businessEmails.length) {
+
+    if (!this.matchesTargetRegion(p.location, profile) && !this.hasOntarioSearchSignal(p)) {
+      this.logger.debug(
+        `Lead rejected by region gate: ${p.companyName} (${p.sourceUrl}) location=${p.location ?? 'unknown'} search=${p.searchQuery ?? 'none'}`,
+      );
       return { persisted: false, score: 0 };
     }
 
-    const enrichment = await this.qwen.enrichLead(
-      {
-        companyName: p.companyName,
-        descriptionSnippet: [p.initialSummary ?? '', p.searchQuery ? `Search intent: ${p.searchQuery}` : '']
-          .filter(Boolean)
-          .join(' | '),
-        location: p.location,
-      },
-      profile,
-    );
-
     const fit = this.evaluateWholesaleFit(p, profile);
+    if (!fit.accepted && this.isHardWholesaleRejection(fit.reason)) {
+      this.logger.debug(
+        `Lead rejected by wholesale fit gate (${fit.reason}): ${p.companyName} (${p.sourceUrl})`,
+      );
+      return { persisted: false, score: 0 };
+    }
     if (!fit.accepted) {
       this.logger.debug(
-        `Lead kept with low fit (${fit.reason}, score=${enrichment.score}): ${p.companyName} (${p.sourceUrl})`,
+        `Lead kept for scoring despite weak wholesale-fit (${fit.reason}): ${p.companyName} (${p.sourceUrl})`,
       );
     }
 
@@ -272,34 +311,10 @@ export class ScrapeRunnerService {
       consentBasisUrl: p.consentBasisUrl,
       contactUrl: p.contactUrl,
       initialSummary: p.initialSummary || undefined,
-      summary: enrichment.summary,
-      score: enrichment.score,
-      poorFitSignals: enrichment.poorFitSignals,
+      summary: p.initialSummary || undefined,
     };
-    if (!this.matchesTargetRegion(dto.location, profile) && !this.hasOntarioSearchSignal(p)) {
-      this.logger.debug(
-        `Lead rejected by region gate: ${p.companyName} (${p.sourceUrl}) location=${dto.location ?? 'unknown'} search=${p.searchQuery ?? 'none'}`,
-      );
-      return { persisted: false, score: dto.score ?? 0 };
-    }
 
-    // When sites block deep crawling (403/anti-bot), keep strong Ontario + B2B apparel-channel candidates.
-    if (
-      (dto.score ?? 0) < 40 &&
-      this.hasOntarioSearchSignal(p) &&
-      this.hasMassMarketApparelSignal(p, profile) &&
-      !this.isIrrelevantDomain(p)
-    ) {
-      dto.score = 40;
-    }
-
-    if ((dto.score ?? 0) < 40) {
-      this.logger.debug(
-        `Lead rejected by score floor: ${p.companyName} (${p.sourceUrl}) score=${dto.score ?? 0} search=${p.searchQuery ?? 'none'}`,
-      );
-      return { persisted: false, score: dto.score ?? 0 };
-    }
-    const saved = await this.leads.create(dto, { skipEnrichmentQueue: true });
+    const saved = await this.leads.create(dto);
     return { persisted: true, score: dto.score ?? 0, leadId: saved.id };
   }
 
@@ -342,11 +357,13 @@ export class ScrapeRunnerService {
     ];
 
     const foodSignals = /(restaurant|cafe|coffee|bakery|foodservice|food\s+delivery|catering|grocery|supermarket|meal\s+prep)/i;
+    const financeCryptoSignals = /(crypto|blockchain|web3|nft|token|defi|wallet|exchange|trading\s*platform|brokerage|hedge\s*fund|venture\s*capital|fintech|bank|banking|insurance|asset\s*management|investment\s*firm|payment\s*gateway|payments\s*processor)/i;
     const brandOwnerSignals = /(official\s+site|our\s+collections?|our\s+brand|shop\s+now|direct\s+to\s+consumer|d2c|founded\s+in|brand\s+story)/i;
 
     const hasWholesaleSignal = wholesaleSignals.some((rx) => rx.test(observableText));
     const hasDisqualifier = disqualifiers.some((rx) => rx.test(observableText));
     const hasFoodSignal = foodSignals.test(observableText);
+    const hasFinanceCryptoSignal = financeCryptoSignals.test(observableText);
     const hasB2BSignal = /(\bb2b\b|\benterprise\b|\bbusiness\b|\bcompany\b|\borganizations?\b|\bsaas\b|\bsoftware\b)/i.test(
       observableText,
     );
@@ -372,6 +389,10 @@ export class ScrapeRunnerService {
 
     if (hasFoodSignal) {
       return { accepted: false, reason: 'outside_vertical_food_signal' };
+    }
+
+    if (this.isPhysicalWholesaleTarget(profile) && hasFinanceCryptoSignal) {
+      return { accepted: false, reason: 'blacklisted_finance_crypto_for_physical_wholesale' };
     }
 
     if (looksLikeBrandOwner && !hasResellerChannelSignal) {

@@ -64,3 +64,26 @@ export enum Jurisdiction {
   US = 'US',
   EU = 'EU',
 }
+
+export enum EmailSourceType {
+  GMAIL = 'gmail',
+  MICROSOFT_365 = 'microsoft365',
+  IMAP = 'imap',
+  MBOX_FILE = 'mbox_file',
+  EML_DIRECTORY = 'eml_directory',
+  EXCHANGE_EWS = 'exchange_ews',
+}
+
+export enum EmailEngineJobMode {
+  CRAWL = 'crawl',
+  BATCH_SCRAPE = 'batch_scrape',
+}
+
+export enum EmailEngineJobStatus {
+  QUEUED = 'queued',
+  RUNNING = 'running',
+  PAUSED = 'paused',
+  COMPLETED = 'completed',
+  FAILED = 'failed',
+  CANCELLED = 'cancelled',
+}

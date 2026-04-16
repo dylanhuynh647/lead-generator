@@ -7,15 +7,18 @@ import IORedis from 'ioredis';
 import { LoggerModule } from 'nestjs-pino';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AiModule } from './ai/ai.module';
 import { validateEnv } from './config/env.validation';
 import { DatabaseModule } from './database/database.module';
 import { LeadsModule } from './leads/leads.module';
 import { ProductProfileModule } from './product-profile/product-profile.module';
 import { QueuesModule } from './queues/queues.module';
 import { RegisteredQueuesModule } from './queues/registered-queues.module';
+import { EmailEngineModule } from './email-engine/email-engine.module';
 import { ScrapeJobsModule } from './scrape-jobs/scrape-jobs.module';
 import { SettingsModule } from './settings/settings.module';
 import { SuppressionModule } from './suppression/suppression.module';
+import { CompanyFitModule } from './company-fit/company-fit.module';
 
 @Module({
   imports: [
@@ -60,10 +63,13 @@ import { SuppressionModule } from './suppression/suppression.module';
       },
     }),
     RegisteredQueuesModule,
+    AiModule,
     DatabaseModule,
     QueuesModule,
     SettingsModule,
     ProductProfileModule,
+    EmailEngineModule,
+    CompanyFitModule,
     ScrapeJobsModule,
     SuppressionModule,
     LeadsModule,

@@ -10,6 +10,11 @@ export class AppController {
     return this.appService.health();
   }
 
+  @Get('health/process')
+  processHealth() {
+    return this.appService.processHealth();
+  }
+
   @Post('admin/clear-database')
   clearDatabase() {
     return this.appService.clearDatabase();

@@ -2,17 +2,33 @@ import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Lead } from '../../entities/lead.entity';
 import { ProductProfile } from '../../entities/product-profile.entity';
 import { QUEUE_ENRICH, EnrichLeadPayload } from '../queue.constants';
-import { QwenService } from '../../qwen/qwen.service';
+import { AiService } from '../../ai/ai.service';
+
+const ENRICH_WORKER_CONCURRENCY = Math.max(
+  1,
+  Math.min(8, Number(process.env.ENRICH_WORKER_CONCURRENCY ?? 1) || 1),
+);
+const ENRICH_REUSE_WINDOW_HOURS = Math.max(
+  0,
+  Number(process.env.ENRICH_REUSE_WINDOW_HOURS ?? 24) || 24,
+);
 
 @Processor(QUEUE_ENRICH, {
-  concurrency: 3,
+  concurrency: ENRICH_WORKER_CONCURRENCY,
 })
 export class EnrichProcessor extends WorkerHost {
   private readonly logger = new Logger(EnrichProcessor.name);
+
+  private isRecentlyEnriched(lead: Lead): boolean {
+    if (ENRICH_REUSE_WINDOW_HOURS <= 0) return false;
+    if (!lead.enrichedAt) return false;
+    const ageMs = Date.now() - lead.enrichedAt.getTime();
+    return ageMs >= 0 && ageMs < ENRICH_REUSE_WINDOW_HOURS * 60 * 60 * 1000;
+  }
 
   private matchesTargetRegion(location: string | null, profile: ProductProfile | null): boolean {
     const regions = (profile?.targetRegions ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
@@ -42,16 +58,21 @@ export class EnrichProcessor extends WorkerHost {
     private readonly leads: Repository<Lead>,
     @InjectRepository(ProductProfile)
     private readonly profiles: Repository<ProductProfile>,
-    private readonly qwen: QwenService,
+    private readonly ai: AiService,
   ) {
     super();
   }
 
   async process(job: Job<EnrichLeadPayload, unknown, string>): Promise<void> {
-    const { leadId } = job.data;
-    const lead = await this.leads.findOne({ where: { id: leadId } });
-    if (!lead) {
-      this.logger.warn(`Lead ${leadId} not found for enrichment`);
+    const ids = Array.from(new Set([...(job.data.leadId ? [job.data.leadId] : []), ...(job.data.leadIds ?? [])]));
+    if (!ids.length) {
+      this.logger.warn(`Enrich job ${job.id} missing lead ids`);
+      return;
+    }
+
+    const leads = await this.leads.find({ where: { id: In(ids) } });
+    if (!leads.length) {
+      this.logger.warn(`No leads found for enrichment job ${job.id}`);
       return;
     }
 
@@ -60,35 +81,42 @@ export class EnrichProcessor extends WorkerHost {
       take: 1,
     });
 
-    const result = await this.qwen.enrichLead(
-      {
+    const leadsToEnrich = job.data.force ? leads : leads.filter((lead) => !this.isRecentlyEnriched(lead));
+    if (!leadsToEnrich.length) {
+      this.logger.log(
+        `Skipped enrichment job ${job.id}: all ${leads.length} leads were enriched within ${ENRICH_REUSE_WINDOW_HOURS}h`,
+      );
+      return;
+    }
+
+    const enrichments = await this.ai.enrichLeadsBatch(
+      leadsToEnrich.map((lead) => ({
         companyName: lead.companyName,
         descriptionSnippet: lead.summary ?? undefined,
         location: lead.location ?? undefined,
-      },
+      })),
       profile,
     );
 
-    lead.industry = result.industry;
-    lead.summary = result.summary;
-    lead.score = result.score;
-    lead.poorFitSignals = result.poorFitSignals;
-    lead.enrichedAt = new Date();
+    for (const [index, lead] of leadsToEnrich.entries()) {
+      const result = enrichments[index];
+      if (!result) continue;
 
-    if (!this.matchesTargetRegion(lead.location, profile)) {
-      await this.leads.remove(lead);
-      this.logger.log(`Removed lead ${leadId} outside target region`);
-      return;
+      lead.industry = result.industry;
+      lead.summary = result.summary;
+      lead.score = result.score;
+      lead.poorFitSignals = result.poorFitSignals;
+      lead.enrichedAt = new Date();
+
+      if (!this.matchesTargetRegion(lead.location, profile)) {
+        await this.leads.remove(lead);
+        this.logger.log(`Removed lead ${lead.id} outside target region`);
+        continue;
+      }
+
+      await this.leads.save(lead);
+      this.logger.log(`Enriched lead ${lead.id} score=${result.score}`);
     }
-
-    if (result.score < 40) {
-      await this.leads.remove(lead);
-      this.logger.log(`Removed lead ${leadId} after enrichment score=${result.score}`);
-      return;
-    }
-
-    await this.leads.save(lead);
-    this.logger.log(`Enriched lead ${leadId} score=${result.score}`);
   }
 
   @OnWorkerEvent('failed')

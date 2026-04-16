@@ -1,9 +1,9 @@
-import { apiGet, apiUrl } from "@/lib/api";
+import { apiGet } from "@/lib/api";
 import DatabaseRefreshControls from "./database-refresh-controls";
 import GenerateLeadsForm from "./generate-leads-form";
 import LeadsTable from "./leads-table";
+import ProcessHealthPanel, { type ProcessHealth } from "./process-health-panel";
 
-type Health = { status: string };
 type Lead = {
   id: string;
   companyName: string;
@@ -26,54 +26,54 @@ async function loadLeads(): Promise<Lead[]> {
   }
 }
 
-async function loadHealth(): Promise<Health | null> {
+async function loadProcessHealth(): Promise<ProcessHealth | null> {
   try {
-    return await apiGet<Health>("/health");
+    return await apiGet<ProcessHealth>("/health/process");
   } catch {
     return null;
   }
 }
 
 export default async function Home() {
-  const [health, leads] = await Promise.all([loadHealth(), loadLeads()]);
+  const leads = await loadLeads();
+  const processHealth = await loadProcessHealth();
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      <header className="border-b border-zinc-800 px-6 py-4">
-        <h1 className="text-xl font-semibold tracking-tight">
-          Lead collection
-        </h1>
-        <p className="text-sm text-zinc-400 mt-1">
-          Phase 1 — UI talks to Nest only; secrets stay on the server.
-        </p>
-      </header>
-
-      <main className="p-6 max-w-5xl mx-auto space-y-8">
-        <GenerateLeadsForm />
-
-        <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-          <h2 className="text-sm font-medium text-zinc-300">API</h2>
-          <p className="text-xs text-zinc-500 mt-1 font-mono break-all">
-            {apiUrl("/health")}
+    <main className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-6 sm:px-6 lg:px-8">
+      <section className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
+        <div className="rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.84)] p-6 shadow-[0_24px_80px_rgba(3,8,20,0.35)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.26em] text-[var(--accent)]">
+            Lead review workspace
           </p>
-          <p className="mt-2 text-sm">
-            {health ? (
-              <span className="text-emerald-400">Backend: {health.status}</span>
-            ) : (
-              <span className="text-amber-400">
-                Backend unreachable — start Postgres, Redis, and the API (e.g.{" "}
-                <code className="text-zinc-300">docker compose up</code>).
-              </span>
-            )}
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            Generate drafts, review them by hand, then decide what ships.
+          </h1>
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-white/68 sm:text-base">
+            Use the table to filter and review collected leads. The email button
+            only opens a draft preview; it does not send anything.
           </p>
-        </section>
-
-        <div className="flex justify-end">
-          <DatabaseRefreshControls />
         </div>
 
-        <LeadsTable leads={leads} />
-      </main>
-    </div>
+        <div className="rounded-3xl border border-[rgba(245,184,0,0.22)] bg-[rgba(245,184,0,0.08)] p-6 text-sm text-white/82 shadow-[0_18px_60px_rgba(3,8,20,0.24)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.26em] text-[var(--accent)]">
+            Review policy
+          </p>
+          <p className="mt-3 leading-6">
+            Every outreach draft must be checked by a human before it leaves the
+            workspace. The current send button is intentionally inert.
+          </p>
+        </div>
+      </section>
+
+      <GenerateLeadsForm />
+
+      <ProcessHealthPanel initialHealth={processHealth} />
+
+      <div className="flex justify-end">
+        <DatabaseRefreshControls />
+      </div>
+
+      <LeadsTable leads={leads} />
+    </main>
   );
 }

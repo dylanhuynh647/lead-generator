@@ -46,7 +46,7 @@ export default function DatabaseRefreshControls() {
           type="button"
           onClick={() => void onRefreshView()}
           disabled={refreshingView || clearingDb}
-          className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+          className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/78 transition hover:border-white/20 hover:bg-white/8 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {refreshingView ? "Refreshing..." : "Refresh DB view"}
         </button>
@@ -54,12 +54,12 @@ export default function DatabaseRefreshControls() {
           type="button"
           onClick={() => void onClearDatabase()}
           disabled={refreshingView || clearingDb}
-          className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-60"
+          className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.12)] px-3 py-1.5 text-xs font-medium text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.2)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {clearingDb ? "Deleting..." : "Clear database"}
         </button>
       </div>
-      {message ? <p className="text-xs text-zinc-500">{message}</p> : null}
+      {message ? <p className="text-xs text-white/55">{message}</p> : null}
     </div>
   );
 }

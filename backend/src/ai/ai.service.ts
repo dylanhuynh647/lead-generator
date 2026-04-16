@@ -1,0 +1,2353 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { createHash } from 'crypto';
+// @ts-ignore
+const { default: OpenAI } = require('openai');
+// @ts-ignore
+const Redis = require('ioredis');
+import { ProductProfile } from '../entities/product-profile.entity';
+import { QuerySourceType } from '../entities/enums';
+import { resolveAiBackupModel, resolveAiBaseUrl, resolveAiModel, resolveOpenRouterApiKey } from './ai.config';
+
+export type EnrichmentResult = {
+  industry: string;
+  summary: string;
+  score: number;
+  poorFitSignals: string[];
+};
+
+export type EnrichmentInput = {
+  companyName: string;
+  descriptionSnippet?: string;
+  location?: string;
+};
+
+export type TargetingSuggestion = {
+  description: string;
+  categories: string[];
+  industries: string[];
+  keywords: string[];
+  queries: string[];
+};
+
+export type DomainSuggestion = {
+  domains: string[];
+};
+
+export type EmailDraftInput = {
+  leadId: string;
+  companyName: string;
+  productName?: string | null;
+  industry?: string | null;
+  location?: string | null;
+  summary?: string | null;
+  emails: string[];
+};
+
+export type EmailDraftOutput = {
+  leadId: string;
+  subject: string;
+  body: string;
+  recipients: string[];
+};
+
+export type EmailComplianceProfile = {
+  senderName: string;
+  senderEmail: string;
+  postalAddress: string;
+  unsubscribeText: string;
+};
+
+export type BuyerPersona = {
+  id: string;
+  name: string;
+  businessType: string;
+  reasoning: string;
+};
+
+export type PersonaQuerySet = {
+  id: string;
+  queries: {
+    googleMaps: string[];
+    openWeb: string[];
+    directories: string[];
+  };
+};
+
+export type QueryGenerationMode = 'standard' | 'extended';
+
+type QueryGenerationConfig = {
+  googleMapsCount: number;
+  openWebCount: number;
+  directoriesCount: number;
+};
+
+type EnrichmentBatchConfig = {
+  batchSize: number;
+  maxContextChars: number;
+  maxTokens: number;
+  timeoutMs: number;
+};
+
+type ProductFamily = 'apparel' | 'software' | 'services' | 'general';
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(n)));
+}
+
+@Injectable()
+export class AiService {
+  private readonly logger = new Logger(AiService.name);
+  private readonly client: any;
+  private readonly redis: any | null;
+  private readonly model: string;
+  private readonly backupModel: string;
+  private readonly requestTimeoutMs: number;
+  private readonly requestMinIntervalMs: number;
+  private readonly retryMaxAttempts: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly textMaxTokens: number;
+  private readonly systemMaxTokens: number;
+  private readonly personaTimeoutMs: number;
+  private readonly personaRetryMaxAttempts: number;
+  private readonly queryTimeoutMs: number;
+  private readonly enrichmentBatchConfig: EnrichmentBatchConfig;
+  private readonly responseCacheTtlMs: number;
+  private readonly responseCacheMaxEntries: number;
+  private readonly redisCacheEnabled: boolean;
+  private readonly redisCachePrefix: string;
+  private readonly personaResultCacheTtlMs: number;
+  private readonly personaRateLimitCooldownMs: number;
+  private readonly responseCache = new Map<string, { value: string; expiresAt: number }>();
+  private readonly inFlightResponses = new Map<string, Promise<string>>();
+  private readonly personaResultCache = new Map<string, { value: BuyerPersona[]; expiresAt: number }>();
+  private readonly inFlightPersonaResults = new Map<string, Promise<BuyerPersona[]>>();
+  private personaRateLimitOpenUntil = 0;
+  private requestLane: Promise<void> = Promise.resolve();
+  private nextRequestAt = 0;
+  private readonly stats = {
+    cacheHitMemory: 0,
+    cacheHitRedis: 0,
+    cacheMiss: 0,
+    cacheWriteMemory: 0,
+    cacheWriteRedis: 0,
+    requestLaneWaits: 0,
+    retriesAttempted: 0,
+    retriesSucceeded: 0,
+    requestsSucceeded: 0,
+    requestsFailed: 0,
+    enrichmentBatchesRequested: 0,
+    enrichmentBatchesFailed: 0,
+    enrichmentRowsModelAssisted: 0,
+    enrichmentRowsFallback: 0,
+    enrichmentRowsDeduplicated: 0,
+  };
+
+  constructor(private readonly config: ConfigService) {
+    const key = resolveOpenRouterApiKey(this.config);
+    const baseURL = resolveAiBaseUrl(this.config);
+
+    this.model = resolveAiModel(this.config);
+    this.backupModel = resolveAiBackupModel(this.config);
+    this.requestTimeoutMs = clampInt(this.config.get('AI_TIMEOUT_MS'), 45_000, 5_000, 180_000);
+    this.requestMinIntervalMs = clampInt(this.config.get('AI_REQUEST_MIN_INTERVAL_MS'), 3_000, 0, 60_000);
+    this.retryMaxAttempts = clampInt(this.config.get('AI_RETRY_MAX_ATTEMPTS'), 4, 1, 8);
+    this.retryBaseDelayMs = clampInt(this.config.get('AI_RETRY_BASE_DELAY_MS'), 1_500, 100, 30_000);
+    this.retryMaxDelayMs = clampInt(this.config.get('AI_RETRY_MAX_DELAY_MS'), 20_000, 300, 60_000);
+    this.personaTimeoutMs = clampInt(
+      this.config.get('AI_PERSONA_TIMEOUT_MS'),
+      12_000,
+      3_000,
+      this.requestTimeoutMs,
+    );
+    this.personaRetryMaxAttempts = clampInt(this.config.get('AI_PERSONA_RETRY_MAX_ATTEMPTS'), 2, 1, 4);
+    this.queryTimeoutMs = clampInt(
+      this.config.get('AI_QUERY_TIMEOUT_MS'),
+      15_000,
+      3_000,
+      this.requestTimeoutMs,
+    );
+    this.textMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_TEXT'), 256, 64, 1024);
+    this.systemMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_SYSTEM'), 512, 128, 2048);
+    this.enrichmentBatchConfig = {
+      batchSize: clampInt(this.config.get('AI_ENRICHMENT_BATCH_SIZE'), 6, 1, 50),
+      maxContextChars: clampInt(this.config.get('AI_ENRICHMENT_MAX_CONTEXT_CHARS'), 900, 120, 4_000),
+      maxTokens: clampInt(
+        this.config.get('AI_ENRICHMENT_MAX_TOKENS'),
+        Math.min(this.systemMaxTokens, 900),
+        256,
+        this.systemMaxTokens,
+      ),
+      timeoutMs: clampInt(
+        this.config.get('AI_ENRICHMENT_TIMEOUT_MS'),
+        this.queryTimeoutMs,
+        3_000,
+        this.requestTimeoutMs,
+      ),
+    };
+    this.responseCacheTtlMs = clampInt(this.config.get('AI_RESPONSE_CACHE_TTL_MS'), 300_000, 0, 3_600_000);
+    this.responseCacheMaxEntries = clampInt(this.config.get('AI_RESPONSE_CACHE_MAX_ENTRIES'), 200, 10, 5_000);
+    this.personaResultCacheTtlMs = clampInt(this.config.get('AI_PERSONA_CACHE_TTL_MS'), 900_000, 0, 86_400_000);
+    this.personaRateLimitCooldownMs = clampInt(
+      this.config.get('AI_PERSONA_RATE_LIMIT_COOLDOWN_MS'),
+      60_000,
+      5_000,
+      600_000,
+    );
+    this.redisCacheEnabled = String(this.config.get('AI_CACHE_REDIS_ENABLED') ?? 'true') !== 'false';
+    this.redisCachePrefix =
+      String(this.config.get('AI_CACHE_REDIS_PREFIX') ?? 'ai:cache:v1').trim() || 'ai:cache:v1';
+    const redisUrl = String(this.config.get('REDIS_URL') ?? '').trim();
+    this.redis = this.redisCacheEnabled && redisUrl
+      ? new Redis(redisUrl, {
+          maxRetriesPerRequest: 1,
+          enableReadyCheck: false,
+          lazyConnect: true,
+        })
+      : null;
+    this.client = key
+      ? new OpenAI({
+          apiKey: key,
+          baseURL,
+          timeout: this.requestTimeoutMs,
+        })
+      : null;
+
+    this.logger.log(
+      `AI client configured for model ${this.model} via ${baseURL} (backup=${this.backupModel}, timeout=${this.requestTimeoutMs}ms, minInterval=${this.requestMinIntervalMs}ms, retries=${this.retryMaxAttempts}, personaTimeout=${this.personaTimeoutMs}ms, queryTimeout=${this.queryTimeoutMs}ms, enrichmentBatch=${this.enrichmentBatchConfig.batchSize}, enrichmentContext=${this.enrichmentBatchConfig.maxContextChars}, maxTokens=${this.textMaxTokens}/${this.systemMaxTokens}, cacheTtl=${this.responseCacheTtlMs}ms, cacheMax=${this.responseCacheMaxEntries}, redisCache=${this.redis ? 'on' : 'off'}, enabled=${this.client ? 'yes' : 'no'})`,
+    );
+  }
+
+  private buildResponseCacheKey(parts: string[]): string {
+    const stable = parts.join('||');
+    return createHash('sha256').update(stable).digest('hex');
+  }
+
+  private redisKey(key: string): string {
+    return `${this.redisCachePrefix}:${key}`;
+  }
+
+  private async getCachedResponse(key: string): Promise<string | null> {
+    if (this.responseCacheTtlMs <= 0) return null;
+
+    const entry = this.responseCache.get(key);
+    if (entry) {
+      if (entry.expiresAt <= Date.now()) {
+        this.responseCache.delete(key);
+      } else {
+        this.stats.cacheHitMemory += 1;
+        return entry.value;
+      }
+    }
+
+    if (!this.redis) {
+      this.stats.cacheMiss += 1;
+      return null;
+    }
+
+    try {
+      const value = await this.redis.get(this.redisKey(key));
+      if (!value) {
+        this.stats.cacheMiss += 1;
+        return null;
+      }
+
+      this.setCachedResponseMemoryOnly(key, value);
+      this.stats.cacheHitRedis += 1;
+      return value;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`AI cache read failed (redis): ${message}`);
+      this.stats.cacheMiss += 1;
+      return null;
+    }
+  }
+
+  private setCachedResponseMemoryOnly(key: string, value: string): void {
+    if (this.responseCacheTtlMs <= 0) return;
+    while (this.responseCache.size >= this.responseCacheMaxEntries) {
+      const oldestKey = this.responseCache.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      this.responseCache.delete(oldestKey);
+    }
+    this.responseCache.set(key, {
+      value,
+      expiresAt: Date.now() + this.responseCacheTtlMs,
+    });
+    this.stats.cacheWriteMemory += 1;
+  }
+
+  private async setCachedResponse(key: string, value: string): Promise<void> {
+    this.setCachedResponseMemoryOnly(key, value);
+
+    if (!this.redis || this.responseCacheTtlMs <= 0) return;
+
+    try {
+      await this.redis.set(this.redisKey(key), value, 'PX', this.responseCacheTtlMs);
+      this.stats.cacheWriteRedis += 1;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`AI cache write failed (redis): ${message}`);
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  }
+
+  private async waitForSpacingSlot(): Promise<void> {
+    if (this.requestMinIntervalMs <= 0) return;
+    const waitMs = Math.max(0, this.nextRequestAt - Date.now());
+    if (waitMs > 0) {
+      this.stats.requestLaneWaits += 1;
+      await this.sleep(waitMs);
+    }
+    this.nextRequestAt = Date.now() + this.requestMinIntervalMs;
+  }
+
+  // Serialize outbound AI calls to avoid rate-limit burst behavior.
+  private async runInRequestLane<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      await this.waitForSpacingSlot();
+      return fn();
+    };
+
+    const current = this.requestLane.then(run, run);
+    this.requestLane = current.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    return current;
+  }
+
+  private errorStatusCode(err: unknown): number | undefined {
+    const asAny = err as any;
+    const direct = Number(asAny?.status ?? asAny?.statusCode);
+    if (Number.isFinite(direct)) return direct;
+
+    const nested = Number(asAny?.response?.status ?? asAny?.cause?.status);
+    if (Number.isFinite(nested)) return nested;
+
+    return undefined;
+  }
+
+  private isRetriableAiError(err: unknown): boolean {
+    const status = this.errorStatusCode(err);
+    if (status === 429) return true;
+    if (status != null && status >= 500) return true;
+
+    const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    return (
+      message.includes('rate limit') ||
+      message.includes('429') ||
+      message.includes('timed out') ||
+      message.includes('timeout') ||
+      message.includes('econnreset') ||
+      message.includes('socket hang up') ||
+      message.includes('temporarily unavailable')
+    );
+  }
+
+  private async callWithRetryAndBackoff<T>(
+    context: string,
+    fn: () => Promise<T>,
+    maxAttempts = this.retryMaxAttempts,
+  ): Promise<T> {
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const value = await this.runInRequestLane(fn);
+        this.stats.requestsSucceeded += 1;
+        if (attempt > 1) {
+          this.stats.retriesSucceeded += 1;
+        }
+        return value;
+      } catch (err) {
+        lastError = err;
+        const retriable = this.isRetriableAiError(err);
+        if (!retriable || attempt >= maxAttempts) {
+          break;
+        }
+
+        this.stats.retriesAttempted += 1;
+        const jitter = Math.floor(Math.random() * 120);
+        const delay = Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** (attempt - 1) + jitter);
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `AI request retry ${attempt}/${maxAttempts} for ${context} after ${delay}ms (${message})`,
+        );
+        await this.sleep(delay);
+      }
+    }
+
+    this.stats.requestsFailed += 1;
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  getRuntimeHealth(): Record<string, unknown> {
+    return {
+      model: this.model,
+      backupModel: this.backupModel,
+      providerConfigured: !!this.client,
+      redisCacheEnabled: !!this.redis,
+      request: {
+        timeoutMs: this.requestTimeoutMs,
+        minIntervalMs: this.requestMinIntervalMs,
+        retryMaxAttempts: this.retryMaxAttempts,
+        retryBaseDelayMs: this.retryBaseDelayMs,
+        retryMaxDelayMs: this.retryMaxDelayMs,
+        enrichmentBatchSize: this.enrichmentBatchConfig.batchSize,
+        enrichmentMaxContextChars: this.enrichmentBatchConfig.maxContextChars,
+        enrichmentMaxTokens: this.enrichmentBatchConfig.maxTokens,
+        enrichmentTimeoutMs: this.enrichmentBatchConfig.timeoutMs,
+      },
+      cache: {
+        ttlMs: this.responseCacheTtlMs,
+        maxEntries: this.responseCacheMaxEntries,
+        memoryEntries: this.responseCache.size,
+      },
+      counters: this.stats,
+      lane: {
+        nextRequestInMs: Math.max(0, this.nextRequestAt - Date.now()),
+      },
+    };
+  }
+
+  private async getOrCreateCachedResponse(
+    key: string,
+    factory: () => Promise<string>,
+  ): Promise<string> {
+    const cached = await this.getCachedResponse(key);
+    if (cached !== null) return cached;
+
+    const inFlight = this.inFlightResponses.get(key);
+    if (inFlight) return inFlight;
+
+    const pending = factory().then(async (value) => {
+      await this.setCachedResponse(key, value);
+      return value;
+    });
+
+    this.inFlightResponses.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      this.inFlightResponses.delete(key);
+    }
+  }
+
+  private normalizePersonaCacheValue(value: string): string {
+    return value
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private buildPersonaCacheKey(productName: string, productCategory: string, region: string): string {
+    return [
+      this.normalizePersonaCacheValue(productName),
+      this.normalizePersonaCacheValue(productCategory),
+      this.normalizePersonaCacheValue(region),
+    ].join('||');
+  }
+
+  private clonePersonas(personas: BuyerPersona[]): BuyerPersona[] {
+    return personas.map((persona) => ({ ...persona }));
+  }
+
+  private getCachedPersonas(key: string): BuyerPersona[] | null {
+    if (this.personaResultCacheTtlMs <= 0) return null;
+    const cached = this.personaResultCache.get(key);
+    if (!cached) return null;
+    if (cached.expiresAt <= Date.now()) {
+      this.personaResultCache.delete(key);
+      return null;
+    }
+    return this.clonePersonas(cached.value);
+  }
+
+  private setCachedPersonas(key: string, personas: BuyerPersona[], ttlMs = this.personaResultCacheTtlMs): void {
+    if (ttlMs <= 0) return;
+    this.personaResultCache.set(key, {
+      value: this.clonePersonas(personas),
+      expiresAt: Date.now() + ttlMs,
+    });
+  }
+
+  private buildCompletionRequest(
+    messages: Array<{ role: 'system' | 'user'; content: string }>,
+    maxTokens: number,
+    model: string,
+  ): Record<string, unknown> {
+    return {
+      model,
+      max_tokens: maxTokens,
+      temperature: 0.2,
+      messages,
+    };
+  }
+
+  private completionText(completion: any): string {
+    const message = completion?.choices?.[0]?.message;
+
+    const content = message?.content;
+    if (typeof content === 'string' && content.trim().length > 0) {
+      return content.trim();
+    }
+
+    if (Array.isArray(content)) {
+      const text = content
+        .map((part) => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part.text === 'string') return part.text;
+          return '';
+        })
+        .join('')
+        .trim();
+      if (text.length > 0) return text;
+    }
+
+    const reasoning = message?.reasoning;
+    if (typeof reasoning === 'string' && reasoning.trim().length > 0) {
+      return reasoning.trim();
+    }
+
+    throw new Error('Unexpected response format from AI provider');
+  }
+
+  private withTimeout<T>(promise: Promise<T>, ms: number, context: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`${context} timed out after ${ms}ms`));
+      }, ms);
+
+      promise
+        .then((value) => {
+          clearTimeout(timer);
+          resolve(value);
+        })
+        .catch((err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+    });
+  }
+
+  private async createCompletionWithModelFallback(
+    messages: Array<{ role: 'system' | 'user'; content: string }>,
+    maxTokens: number,
+    timeoutMs: number,
+    context: string,
+    retryMaxAttemptsOverride?: number,
+  ): Promise<any> {
+    if (!this.client) {
+      throw new Error('AI provider is not configured');
+    }
+
+    const models = Array.from(new Set([this.model, this.backupModel].filter((m) => String(m).trim().length > 0)));
+    let lastError: unknown = null;
+
+    for (const [index, model] of models.entries()) {
+      try {
+        return await this.callWithRetryAndBackoff(
+          `${context}_${model}`,
+          () =>
+            this.withTimeout(
+              this.client.chat.completions.create(this.buildCompletionRequest(messages, maxTokens, model)),
+              timeoutMs,
+              `${context}_${model}`,
+            ),
+          retryMaxAttemptsOverride,
+        );
+      } catch (err) {
+        lastError = err;
+        if (index < models.length - 1) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.warn(`AI request failed on model ${model}; retrying backup model (${message})`);
+        }
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  private async generateText(prompt: string): Promise<string> {
+    const cacheKey = this.buildResponseCacheKey([
+      'text',
+      String(this.textMaxTokens),
+      prompt,
+    ]);
+    return this.getOrCreateCachedResponse(cacheKey, async () => {
+      try {
+        const completion = await this.createCompletionWithModelFallback(
+          [
+            {
+              role: 'user',
+              content: prompt,
+            },
+          ],
+          this.textMaxTokens,
+          this.requestTimeoutMs,
+          'ai_generate_text',
+        );
+        return this.completionText(completion);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`AI provider error: ${message}`);
+      }
+    });
+  }
+
+  private async generateTextWithSystem(
+    systemPrompt: string,
+    userPrompt: string,
+    maxTokens = 1400,
+    timeoutMs?: number,
+    retryMaxAttemptsOverride?: number,
+  ): Promise<string> {
+    const effectiveMaxTokens = Math.min(maxTokens, this.systemMaxTokens);
+    const cacheKey = this.buildResponseCacheKey([
+      'system',
+      String(effectiveMaxTokens),
+      systemPrompt,
+      userPrompt,
+    ]);
+
+    return this.getOrCreateCachedResponse(cacheKey, async () => {
+      try {
+        const completion = await this.createCompletionWithModelFallback(
+          [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          effectiveMaxTokens,
+          timeoutMs ?? this.requestTimeoutMs,
+          'ai_generate_text_with_system',
+          retryMaxAttemptsOverride,
+        );
+        return this.completionText(completion);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`AI provider error: ${message}`);
+      }
+    });
+  }
+
+  private normalize(items: string[], max: number): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of items) {
+      const v = String(raw ?? '').trim();
+      if (!v) continue;
+      const key = v.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(v);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
+  private detectProductFamily(productName: string): ProductFamily {
+    const lc = productName.toLowerCase();
+    if (/(t-?shirt|tee|shirt|button[- ]?up|blouse|hoodie|jacket|sweater|apparel|clothing|garment|textile|fabric|uniform|fashion)/i.test(lc)) {
+      return 'apparel';
+    }
+    if (/(software|saas|platform|app|crm|crm|crm|ai|tool|dashboard|automation|api|system)/i.test(lc)) {
+      return 'software';
+    }
+    if (/(service|consulting|agency|studio|firm|group|solutions?)/i.test(lc)) {
+      return 'services';
+    }
+    return 'general';
+  }
+
+  private familyFallback(productName: string): TargetingSuggestion | null {
+    const family = this.detectProductFamily(productName);
+    if (family !== 'apparel') return null;
+
+    const clean = productName.trim();
+    const categories = ['Basic Apparel', 'Value Clothing', 'Private Label Apparel'];
+    const industries = [
+      'mass market clothing retailers',
+      'discount apparel chains',
+      'big box retailers',
+      'private label apparel buyers',
+      'department stores',
+      'general merchandise retailers',
+      'value apparel wholesalers',
+      'school uniform suppliers',
+    ];
+    const keywords = [
+      clean,
+      'basic clothing',
+      'everyday apparel',
+      'value apparel',
+      'private label clothing',
+      'mass market clothing',
+      'retail apparel supplier',
+      'wholesale clothing',
+      'general clothing',
+    ];
+    const queries = this.normalize(
+      [
+        `${clean} wholesale buyers`,
+        `${clean} basic clothing buyers`,
+        `${clean} value apparel distributors`,
+        `${clean} private label apparel buyers`,
+        `${clean} discount clothing retailers`,
+        `${clean} general merchandise apparel suppliers`,
+      ],
+      6,
+    );
+
+    return {
+      description: `${clean} for mass-market clothing buyers, wholesalers, and retail channels.`,
+      categories,
+      industries,
+      keywords,
+      queries,
+    };
+  }
+
+  private familyTargeting(productName: string): TargetingSuggestion | null {
+    return this.familyFallback(productName);
+  }
+
+  private hasApparelSignal(values: string[]): boolean {
+    return values.some((v) => /(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail|wholesale)/i.test(v));
+  }
+
+  private hasSoftwareFinanceSignal(values: string[]): boolean {
+    return values.some((v) => /(software|saas|tech|finance|fintech|accounting|bank|insurance|platform|ai|automation|crm|it services)/i.test(v));
+  }
+
+  private countMatches(text: string, values: string[]): number {
+    return values.reduce((count, raw) => {
+      const value = String(raw ?? '').trim().toLowerCase();
+      if (!value) return count;
+      return text.includes(value) ? count + 1 : count;
+    }, 0);
+  }
+
+  private scoreFit(
+    raw: { companyName: string; descriptionSnippet?: string; location?: string },
+    profile: ProductProfile,
+  ): number {
+    const family = this.detectProductFamily(profile.productName);
+    const text = [raw.companyName, raw.descriptionSnippet ?? '', raw.location ?? '']
+      .join(' ')
+      .toLowerCase();
+
+    const keywordHits = this.countMatches(text, profile.fitKeywords);
+    const industryHits = this.countMatches(text, profile.targetIndustries);
+    const regionHits = this.countMatches(text, profile.targetRegions);
+    const businessIntent = /\b(wholesale|bulk|distributor(s)?|reseller(s)?|supplier(s)?|procurement|purchasing|b2b|trade|dealer(s)?)\b/i.test(
+      text,
+    );
+    const apparelSignal = /\b(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail)\b/i.test(
+      text,
+    );
+    const softwareFinanceSignal = /\b(software|saas|tech|fintech|finance|accounting|bank|insurance|crm|it services|platform|automation|ai)\b/i.test(
+      text,
+    );
+
+    let heuristicScore = 0;
+    heuristicScore += Math.min(keywordHits, 3) * 18;
+    heuristicScore += Math.min(industryHits, 2) * 14;
+    heuristicScore += Math.min(regionHits, 2) * 6;
+    if (businessIntent) heuristicScore += 12;
+
+    if (keywordHits > 0 && (industryHits > 0 || businessIntent)) {
+      heuristicScore = Math.max(heuristicScore, 50);
+    }
+
+    if (keywordHits > 1 && industryHits > 0) {
+      heuristicScore = Math.max(heuristicScore, 65);
+    }
+
+    if (family === 'apparel') {
+      if (apparelSignal) {
+        heuristicScore += 18;
+      }
+      if (softwareFinanceSignal && !apparelSignal) {
+        heuristicScore -= 40;
+      }
+      if (!apparelSignal && softwareFinanceSignal) {
+        heuristicScore = Math.min(heuristicScore, 20);
+      }
+    }
+
+    return Math.max(0, Math.min(100, heuristicScore));
+  }
+
+  private parseModelJson<T>(text: string): T {
+    const attempts: string[] = [];
+    const trimmed = text.trim();
+    attempts.push(trimmed);
+
+    // Common case: fenced code block.
+    const unfenced = trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    if (unfenced !== trimmed) attempts.push(unfenced);
+
+    // Extract the first JSON object from mixed text.
+    const firstBrace = unfenced.indexOf('{');
+    const lastBrace = unfenced.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      attempts.push(unfenced.slice(firstBrace, lastBrace + 1));
+    }
+
+    // Remove trailing commas that often break JSON parsing.
+    const noTrailingComma = unfenced.replace(/,\s*([}\]])/g, '$1');
+    if (noTrailingComma !== unfenced) attempts.push(noTrailingComma);
+
+    // Normalize smart quotes and common unicode punctuation.
+    const normalizedQuotes = noTrailingComma
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"');
+    if (normalizedQuotes !== noTrailingComma) attempts.push(normalizedQuotes);
+
+    // Quote unquoted object keys when model emits JS-like objects.
+    const quotedKeys = normalizedQuotes.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
+    if (quotedKeys !== normalizedQuotes) attempts.push(quotedKeys);
+
+    // Convert single-quoted JSON-ish strings to valid JSON strings.
+    const singleToDouble = quotedKeys
+      .replace(/:\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, ': "$1"')
+      .replace(/\[\s*'([^'\\]*(?:\\.[^'\\]*)*)'\s*\]/g, '["$1"]')
+      .replace(/,\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, ', "$1"');
+    if (singleToDouble !== quotedKeys) attempts.push(singleToDouble);
+
+    for (const candidate of attempts) {
+      try {
+        return JSON.parse(candidate) as T;
+      } catch {
+        // Keep trying additional candidates.
+      }
+    }
+
+    throw new Error('Unable to parse model JSON response');
+  }
+
+  async generatePersonasAndQueries(
+    productName: string,
+    productCategory: string,
+    region: string,
+    mode: QueryGenerationMode = 'standard',
+  ): Promise<Array<BuyerPersona & PersonaQuerySet['queries']>> {
+    const config = this.resolveQueryGenerationConfig(mode);
+    if (!this.client) {
+      return this.generatePersonaQuerySet(productName, productCategory, region, mode);
+    }
+
+    const systemPrompt = `You are a B2B prospecting strategist.
+Generate buyer personas and high-yield search queries in one pass.
+Return JSON only. Do not include markdown or commentary.`;
+
+    const userPrompt = `Product: ${productName}
+Product Category: ${productCategory}
+Target Region: ${region}
+
+Return JSON exactly in this schema:
+{
+  "personas": [
+    {
+      "id": "persona_001",
+      "name": "...",
+      "businessType": "...",
+      "reasoning": "...",
+      "queries": {
+        "googleMaps": ["..."],
+        "openWeb": ["..."],
+        "directories": ["..."]
+      }
+    }
+  ]
+}
+
+Rules:
+- Generate 4-8 personas.
+- Each persona must represent a real buyer or channel for bulk B2B purchasing.
+- Personas and queries must stay anchored to the exact productName and productCategory.
+- Do NOT drift into adjacent product families. Example: if productName/category indicate casual hoodie/apparel, do not output uniform/workwear/formal channels unless explicitly present.
+- Query counts per persona:
+  - googleMaps: ${config.googleMapsCount}
+  - openWeb: ${config.openWebCount}
+  - directories: ${config.directoriesCount}
+- Queries must be location-aware for googleMaps/openWeb and industry/category-specific for directories.
+- Prefer commercially actionable queries likely to return real businesses.
+- Avoid generic words-only phrases like "buyers" or "businesses" without channel context.`;
+
+    try {
+      const text = await this.generateTextWithSystem(
+        systemPrompt,
+        userPrompt,
+        Math.min(this.systemMaxTokens, 1800),
+        this.queryTimeoutMs,
+      );
+
+      const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+      const personas = Array.isArray(parsed.personas)
+        ? parsed.personas
+            .map((row, index) => {
+              const name = String(row.name ?? '').trim();
+              const businessType = String(row.businessType ?? '').trim();
+              const reasoning = String(row.reasoning ?? '').trim();
+              if (!name || !businessType || !reasoning) return null;
+
+              const queries = (row.queries ?? {}) as Record<string, unknown>;
+              const tempPersona: BuyerPersona = {
+                id: this.normalizePersonaId(String(row.id ?? ''), index),
+                name,
+                businessType,
+                reasoning,
+              };
+
+              return {
+                ...tempPersona,
+                googleMaps: this.normalize(
+                  (Array.isArray(queries.googleMaps) ? queries.googleMaps : [])
+                    .map(String)
+                    .map((q) =>
+                      this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, tempPersona, productName),
+                    ),
+                  config.googleMapsCount,
+                ).slice(0, config.googleMapsCount),
+                openWeb: this.normalize(
+                  (Array.isArray(queries.openWeb) ? queries.openWeb : [])
+                    .map(String)
+                    .map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, tempPersona, productName)),
+                  config.openWebCount,
+                ).slice(0, config.openWebCount),
+                directories: this.normalize(
+                  (Array.isArray(queries.directories) ? queries.directories : [])
+                    .map(String)
+                    .map((q) =>
+                      this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, tempPersona, productName),
+                    ),
+                  config.directoriesCount,
+                ).slice(0, config.directoriesCount),
+              };
+            })
+            .filter((row): row is BuyerPersona & PersonaQuerySet['queries'] => !!row)
+        : [];
+
+      if (!personas.length) {
+        return this.generatePersonaQuerySet(productName, productCategory, region, mode);
+      }
+
+      const refined = this.refinePersonas(personas, productName, productCategory);
+      const byId = new Map(personas.map((row) => [row.id, row] as const));
+
+      return refined.map((persona) => {
+        const seeded = byId.get(persona.id);
+        const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
+        return {
+          ...persona,
+          googleMaps: this.mergeAiWithFallback(
+            seeded?.googleMaps ?? [],
+            fallback.queries.googleMaps,
+            config.googleMapsCount,
+          ),
+          openWeb: this.mergeAiWithFallback(
+            seeded?.openWeb ?? [],
+            fallback.queries.openWeb,
+            config.openWebCount,
+          ),
+          directories: this.mergeAiWithFallback(
+            seeded?.directories ?? [],
+            fallback.queries.directories,
+            config.directoriesCount,
+          ),
+        };
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AI persona+query generation failed: ${message}`);
+      return this.generatePersonaQuerySet(productName, productCategory, region, mode);
+    }
+  }
+
+  private keywordFallback(productName: string, maxQueries: number, preferredRegion?: string): TargetingSuggestion {
+    const clean = productName.trim();
+    const apparelFallback = this.familyFallback(clean);
+    if (apparelFallback) {
+      return {
+        ...apparelFallback,
+        queries: this.ensureQueryCount(
+          apparelFallback.queries,
+          clean,
+          apparelFallback.categories,
+          apparelFallback.industries,
+          maxQueries,
+          preferredRegion,
+        ),
+      };
+    }
+
+    const lc = clean.toLowerCase();
+
+    const industries: string[] = [];
+    const categories: string[] = [];
+    const keywords: string[] = [clean, 'B2B'];
+
+    const add = (arr: string[], ...vals: string[]) => arr.push(...vals);
+
+    if (/(hr|hiring|recruit|resume|talent|ats)/i.test(lc)) {
+      add(categories, 'HR Tech', 'Recruiting Software');
+      add(
+        industries,
+        'staffing and recruiting',
+        'human resources services',
+        'enterprise software',
+      );
+      add(keywords, 'talent acquisition', 'candidate screening', 'ATS workflow');
+    }
+    if (/(sales|crm|pipeline|outbound|lead)/i.test(lc)) {
+      add(categories, 'Sales Tech', 'CRM');
+      add(industries, 'professional services', 'software and IT services', 'marketing and advertising');
+      add(keywords, 'pipeline management', 'sales operations', 'lead generation');
+    }
+    if (/(fintech|payment|invoice|accounting|bookkeep|billing)/i.test(lc)) {
+      add(categories, 'Fintech', 'Accounting Software');
+      add(industries, 'financial services', 'accounting', 'insurance');
+      add(keywords, 'payments', 'accounts receivable', 'financial operations');
+    }
+    if (/(health|clinic|medical|ehr|patient)/i.test(lc)) {
+      add(categories, 'HealthTech', 'Clinical Operations Software');
+      add(industries, 'healthcare providers', 'medical practices', 'hospital systems');
+      add(keywords, 'care operations', 'patient workflow', 'clinical efficiency');
+    }
+    if (/(education|edtech|school|student|learning|lms)/i.test(lc)) {
+      add(categories, 'EdTech', 'Learning Platform');
+      add(industries, 'higher education', 'K-12 education', 'training services');
+      add(keywords, 'learning management', 'student engagement', 'course delivery');
+    }
+    if (/(logistics|supply chain|warehouse|fleet|shipping)/i.test(lc)) {
+      add(categories, 'Supply Chain Software', 'Logistics Tech');
+      add(industries, 'transportation and logistics', 'warehousing', 'manufacturing');
+      add(keywords, 'route optimization', 'inventory flow', 'fleet operations');
+    }
+
+    if (industries.length === 0) {
+      add(categories, 'B2B SaaS');
+      add(industries, 'professional services', 'software and IT services', 'mid-market businesses');
+      add(keywords, 'operations', 'workflow automation');
+    }
+
+    const normalizedCategories = this.normalize(categories, 6);
+    const normalizedIndustries = this.normalize(industries, 6);
+    const normalizedKeywords = this.normalize(keywords, 8);
+
+    const queryBase = normalizedCategories[0] ?? clean;
+    const queries = this.normalize(
+      [
+        `${clean} wholesale buyers ${normalizedIndustries[0] ?? 'businesses'}`,
+        `${queryBase} distributors and resellers`,
+        `${clean} B2B procurement teams`,
+        `${clean} bulk purchasing ${normalizedIndustries[1] ?? 'services'}`,
+      ],
+      Math.max(1, maxQueries),
+    );
+
+    return {
+      description: `${clean} for teams that need faster workflows and measurable outcomes.`,
+      categories: normalizedCategories,
+      industries: normalizedIndustries,
+      keywords: normalizedKeywords,
+      queries: this.ensureQueryCount(
+        queries,
+        clean,
+        normalizedCategories,
+        normalizedIndustries,
+        maxQueries,
+        preferredRegion,
+      ),
+    };
+  }
+
+  private ensureQueryCount(
+    queries: string[],
+    productName: string,
+    categories: string[],
+    industries: string[],
+    maxQueries: number,
+    preferredRegion?: string,
+  ): string[] {
+    const target = Math.max(1, maxQueries);
+    const region = preferredRegion?.trim() || '';
+    const regionEscaped = region.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasRegion = (q: string): boolean =>
+      !region || new RegExp(`\\b${regionEscaped}\\b`, 'i').test(q) || q.toLowerCase().includes(region.toLowerCase());
+    const withRegion = (q: string): string => {
+      const v = q.trim();
+      if (!v) return v;
+      return hasRegion(v) ? v : `${v} ${region}`.trim();
+    };
+
+    const out = this.normalize(queries.map(withRegion), target);
+    const seeds = [
+      `${productName} wholesale buyers ${region}`.trim(),
+      `${productName} distributors ${region}`.trim(),
+      `${productName} procurement teams ${region}`.trim(),
+      `${categories[0] ?? productName} resellers ${region}`.trim(),
+      `${industries[0] ?? 'B2B'} bulk purchasing ${region}`.trim(),
+      `${productName} channel partners ${region}`.trim(),
+      `${categories[1] ?? productName} trade suppliers ${region}`.trim(),
+      `${industries[1] ?? 'businesses'} purchasing managers ${region}`.trim(),
+    ];
+
+    for (const q of seeds) {
+      if (out.length >= target) break;
+      const v = q.trim();
+      if (!v) continue;
+      if (out.some((existing) => existing.toLowerCase() === v.toLowerCase())) continue;
+      out.push(v);
+    }
+
+    return out.slice(0, target);
+  }
+
+  private normalizePersonaId(rawId: string, index: number): string {
+    const normalized = rawId.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    if (/^persona_\d+$/.test(normalized)) {
+      const suffix = normalized.split('_')[1] ?? String(index + 1);
+      return `persona_${suffix.padStart(3, '0')}`;
+    }
+    return `persona_${String(index + 1).padStart(3, '0')}`;
+  }
+
+  private toCleanWords(value: string): string[] {
+    return value
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2);
+  }
+
+  private dedupeWords(words: string[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const word of words) {
+      const clean = word.trim();
+      if (!clean) continue;
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  }
+
+  private extractCategoryAnchor(productName: string, productCategory: string): string {
+    const fromCategory = this.toCleanWords(productCategory)
+      .filter((w) => !['basic', 'general', 'other', 'misc', 'miscellaneous'].includes(w));
+    if (fromCategory.length >= 1) {
+      return fromCategory.slice(0, 2).join(' ');
+    }
+    const fromProduct = this.toCleanWords(productName).filter(
+      (w) => !['mens', 'womens', 'women', 'men', 'button', 'down', 'pack', 'size'].includes(w),
+    );
+    return fromProduct.slice(0, 2).join(' ') || 'business';
+  }
+
+  private containsAny(text: string, words: string[]): boolean {
+    return words.some((w) => text.includes(w));
+  }
+
+  private isUniformOrWorkwearProduct(productName: string, productCategory: string): boolean {
+    const text = `${productName} ${productCategory}`.toLowerCase();
+    return /(uniform|workwear|industrial|safety|hospitality uniform|corporate apparel|dress shirt|formalwear|formal wear)/i.test(
+      text,
+    );
+  }
+
+  private isGenericBusinessType(value: string): boolean {
+    const v = value.trim().toLowerCase();
+    if (!v) return true;
+    if (v.length < 6) return true;
+    return /^(buyers?|business(es)?|companies|customers?|procurement|purchasing|retail|wholesale)$/i.test(v);
+  }
+
+  private mergeAiWithFallback(primary: string[], fallback: string[], max: number): string[] {
+    const normalizedPrimary = this.normalize(primary, max);
+    if (normalizedPrimary.length >= max) return normalizedPrimary.slice(0, max);
+    const normalizedFallback = this.normalize(fallback, max);
+    return this.normalize([...normalizedPrimary, ...normalizedFallback], max).slice(0, max);
+  }
+
+  private refineBusinessType(
+    persona: BuyerPersona,
+    productName: string,
+    productCategory: string,
+  ): string {
+    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    const combined = `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
+    const existing = persona.businessType.trim().toLowerCase();
+    const anchor = this.extractCategoryAnchor(productName, productCategory);
+
+    if (family === 'apparel') {
+      if (!this.isGenericBusinessType(existing)) {
+        return existing;
+      }
+
+      const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
+      if (this.containsAny(combined, ['uniform', 'corporate'])) return 'corporate uniform distributors';
+      if (this.containsAny(combined, ['hospitality', 'hotel', 'restaurant'])) return 'hospitality uniform suppliers';
+      if (this.containsAny(combined, ['workwear', 'industrial', 'staffing'])) return 'workwear distributors';
+      if (this.containsAny(combined, ['private label', 'label', 'brand'])) return 'private label apparel buyers';
+      if (this.containsAny(combined, ['institution', 'school', 'government'])) return 'institutional uniform procurement programs';
+      if (this.containsAny(combined, ['retail', 'discount', 'value'])) return 'value apparel retail buyers';
+      if (this.containsAny(combined, ['import', 'export', 'trade'])) return 'apparel import export traders';
+      if (!workwearProduct) return `${anchor} casual apparel distributors`;
+      return `${anchor} apparel distributors`;
+    }
+
+    if (family === 'software') {
+      if (!this.isGenericBusinessType(existing)) {
+        return existing;
+      }
+      if (this.containsAny(combined, ['reseller', 'partner', 'channel'])) return 'software resellers and channel partners';
+      if (this.containsAny(combined, ['consult', 'integrator', 'implementation'])) return 'systems integrators and implementation consultancies';
+      if (this.containsAny(combined, ['it', 'managed', 'msp'])) return 'managed service providers and it services firms';
+      if (this.containsAny(combined, ['enterprise', 'procurement', 'buyer'])) return 'enterprise software procurement teams';
+      if (this.containsAny(combined, ['outsource', 'operations', 'service'])) return 'outsourced operations service providers';
+      if (/(software|saas|platform|technology|it services)/i.test(existing)) {
+        return existing;
+      }
+      return `${anchor} software procurement teams`;
+    }
+
+    if (family === 'services') {
+      if (!this.isGenericBusinessType(existing)) {
+        return existing;
+      }
+      if (this.containsAny(combined, ['agency', 'consult'])) return `${anchor} consulting buyers`;
+      if (this.containsAny(combined, ['enterprise', 'procurement'])) return `${anchor} enterprise procurement teams`;
+      if (this.containsAny(combined, ['reseller', 'partner'])) return `${anchor} reseller partners`;
+      if (/(services|consulting|agency|outsourcing)/i.test(existing)) {
+        return existing;
+      }
+      return `${anchor} service procurement teams`;
+    }
+
+    if (this.containsAny(combined, ['import', 'export', 'trade'])) return `${anchor} import export traders`;
+    if (this.containsAny(combined, ['private label', 'label', 'brand'])) return `${anchor} private label buyers`;
+    if (this.containsAny(combined, ['institution', 'school', 'government'])) return `${anchor} institutional procurement programs`;
+    if (this.containsAny(combined, ['retail', 'store', 'chain'])) return `${anchor} retail buyers`;
+    if (this.containsAny(combined, ['distributor', 'distribution'])) return `${anchor} distributors`;
+    if (this.containsAny(combined, ['wholesale', 'wholesaler'])) return `${anchor} wholesalers`;
+
+    return `${anchor} distributors`;
+  }
+
+  private refinePersonas(personas: BuyerPersona[], productName: string, productCategory: string): BuyerPersona[] {
+    const seenBusinessTypes = new Set<string>();
+    const refined: BuyerPersona[] = [];
+
+    for (const [index, persona] of personas.entries()) {
+      const businessType = this.refineBusinessType(persona, productName, productCategory);
+      const key = businessType.toLowerCase();
+      if (seenBusinessTypes.has(key)) continue;
+      seenBusinessTypes.add(key);
+      refined.push({
+        id: this.normalizePersonaId(persona.id, index),
+        name: persona.name,
+        businessType,
+        reasoning: persona.reasoning,
+      });
+    }
+
+    return refined;
+  }
+
+  private fallbackBuyerPersonas(productName: string, productCategory: string): BuyerPersona[] {
+    const category = productCategory.trim() || productName.trim();
+    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    if (family === 'apparel') {
+      const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
+      if (!workwearProduct) {
+        return [
+          {
+            id: 'persona_001',
+            name: 'Casual Apparel Distributor',
+            businessType: 'casual apparel distributors',
+            reasoning: 'Distributors supply hoodies and casualwear in bulk to retailers and e-commerce brands.',
+          },
+          {
+            id: 'persona_002',
+            name: 'Streetwear Retail Buyer',
+            businessType: 'streetwear and lifestyle retail buyers',
+            reasoning: 'Lifestyle retailers replenish casual apparel collections in recurring seasonal purchases.',
+          },
+          {
+            id: 'persona_003',
+            name: 'Campus Merchandiser',
+            businessType: 'college and event merchandise suppliers',
+            reasoning: 'Campus stores and event merch suppliers buy hoodies and pullovers in volume runs.',
+          },
+          {
+            id: 'persona_004',
+            name: 'E-commerce Fashion Operator',
+            businessType: 'online casualwear brand operators',
+            reasoning: 'Direct-to-consumer fashion operators purchase casual items for ongoing online sales.',
+          },
+          {
+            id: 'persona_005',
+            name: 'Private Label Casual Buyer',
+            businessType: 'private label casual apparel buyers',
+            reasoning: 'Private-label programs source baseline casual garments for branded resale.',
+          },
+        ];
+      }
+
+      return [
+        {
+          id: 'persona_001',
+          name: 'Corporate Uniform Supplier',
+          businessType: 'corporate uniform distributors',
+          reasoning: 'Corporate programs outfit staff in standardized apparel at recurring bulk volumes.',
+        },
+        {
+          id: 'persona_002',
+          name: 'Hospitality Uniform Outfitter',
+          businessType: 'hospitality uniform suppliers',
+          reasoning: 'Hotels and restaurants maintain front-of-house dress code programs that require frequent replenishment.',
+        },
+        {
+          id: 'persona_003',
+          name: 'Workwear Distributor',
+          businessType: 'workwear distributors',
+          reasoning: 'Workwear channels bundle shirts into broader catalogs sold to employers and crews.',
+        },
+        {
+          id: 'persona_004',
+          name: 'Value Retail Buyer',
+          businessType: 'discount clothing retailers',
+          reasoning: 'Value-focused chains buy reliable basics in large lots for resale at lower price points.',
+        },
+        {
+          id: 'persona_005',
+          name: 'Institutional Buyer',
+          businessType: 'school and government uniform programs',
+          reasoning: 'Institutions run standardized dress requirements and procure apparel through centralized bulk purchasing.',
+        },
+        {
+          id: 'persona_006',
+          name: 'Private Label Buyer',
+          businessType: 'private label apparel buyers',
+          reasoning: 'Private-label programs source base garments in quantity and customize them for brand lines.',
+        },
+      ];
+    }
+
+    return [
+      {
+        id: 'persona_001',
+        name: 'Regional Distributor',
+        businessType: `${category} distributors`,
+        reasoning: 'Distributors aggregate demand from many buyers and purchase stock in larger recurring volumes.',
+      },
+      {
+        id: 'persona_002',
+        name: 'Specialty Wholesaler',
+        businessType: `${category} wholesalers`,
+        reasoning: 'Wholesalers buy inventory in bulk to resell to local stores, dealers, and business accounts.',
+      },
+      {
+        id: 'persona_003',
+        name: 'Institutional Program Buyer',
+        businessType: `${category} institutional procurement`,
+        reasoning: 'Institutional programs procure standardized products in batch cycles to support operations.',
+      },
+      {
+        id: 'persona_004',
+        name: 'Private Label Program',
+        businessType: `${category} private label sourcing`,
+        reasoning: 'Private-label teams source base products for brand-specific packaging and resale.',
+      },
+      {
+        id: 'persona_005',
+        name: 'Import Export Trader',
+        businessType: `${category} import export traders`,
+        reasoning: 'Trade intermediaries buy in larger lots for redistribution across multiple markets.',
+      },
+    ];
+  }
+
+  private sanitizeQueryBySource(
+    sourceType: QuerySourceType,
+    value: string,
+    region: string,
+    persona: BuyerPersona,
+    productName: string,
+  ): string {
+    const clean = value
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const location = region.split(',')[0]?.trim().toLowerCase() || region.trim().toLowerCase();
+    const locationWords = location.split(/\s+/).filter(Boolean);
+    const regionWords = region
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    const productWords = productName
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2);
+    const bannedMaps = new Set(['buyer', 'buyers', 'wholesale', 'purchasing', 'procurement', 'bulk']);
+    const words = clean.split(/\s+/).filter(Boolean);
+
+    if (sourceType === QuerySourceType.GOOGLE_MAPS) {
+      const kept = words.filter(
+        (w) => !bannedMaps.has(w) && !productWords.includes(w) && !locationWords.includes(w),
+      );
+      let queryWords = this.dedupeWords(kept).slice(0, Math.max(1, 5 - Math.max(locationWords.length, 1)));
+      while (queryWords.length + Math.max(locationWords.length, 1) < 3) {
+        queryWords.push('suppliers');
+      }
+      const finalWords = this.dedupeWords([
+        ...queryWords,
+        ...(locationWords.length ? locationWords : ['canada']),
+      ]).slice(0, 5);
+      return finalWords.join(' ');
+    }
+
+    if (sourceType === QuerySourceType.OPEN_WEB) {
+      const out = this.dedupeWords([...words]);
+      const existing = new Set(out);
+      for (const rw of regionWords) {
+        if (!existing.has(rw)) {
+          out.push(rw);
+          existing.add(rw);
+        }
+      }
+      while (out.length < 5) {
+        out.push('supplier');
+      }
+      return this.dedupeWords(out).slice(0, 10).join(' ');
+    }
+
+    const regionAllWords = region
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    const directoryWords = this.dedupeWords(words.filter(
+      (w) => !regionAllWords.includes(w) && !locationWords.includes(w) && !productWords.includes(w),
+    ));
+    while (directoryWords.length < 2) {
+      directoryWords.push('supplier');
+    }
+    return this.dedupeWords(directoryWords).slice(0, 4).join(' ');
+  }
+
+  private fallbackQueriesForPersona(
+    persona: BuyerPersona,
+    productName: string,
+    region: string,
+    config: QueryGenerationConfig,
+  ): PersonaQuerySet {
+    const categoryPhrase = (persona.businessType || persona.name)
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const googleMaps = [
+      `${categoryPhrase} ${region}`,
+      `${categoryPhrase} companies ${region}`,
+      `${categoryPhrase} distributors ${region}`,
+      `${categoryPhrase} suppliers ${region}`,
+      `${categoryPhrase} wholesale ${region}`,
+      `${categoryPhrase} vendors ${region}`,
+    ];
+    const openWeb = [
+      `${categoryPhrase} ${productName} ${region}`,
+      `${categoryPhrase} supplier ${region}`,
+      `${categoryPhrase} bulk supplier ${region}`,
+      `${categoryPhrase} distributor network ${region}`,
+      `${categoryPhrase} b2b sourcing ${region}`,
+    ];
+    const directories = [
+      `${categoryPhrase}`,
+      `${categoryPhrase} suppliers`,
+      `${categoryPhrase} distributors`,
+      `${categoryPhrase} wholesale`,
+    ];
+
+    return {
+      id: persona.id,
+      queries: {
+        googleMaps: this.normalize(
+          googleMaps.map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
+          config.googleMapsCount,
+        ).slice(0, config.googleMapsCount),
+        openWeb: this.normalize(
+          openWeb.map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
+          config.openWebCount,
+        ).slice(0, config.openWebCount),
+        directories: this.normalize(
+          directories.map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
+          config.directoriesCount,
+        ).slice(0, config.directoriesCount),
+      },
+    };
+  }
+
+  private resolveQueryGenerationConfig(mode: QueryGenerationMode = 'standard'): QueryGenerationConfig {
+    if (mode === 'extended') {
+      return {
+        googleMapsCount: 5,
+        openWebCount: 4,
+        directoriesCount: 3,
+      };
+    }
+
+    return {
+      googleMapsCount: 3,
+      openWebCount: 2,
+      directoriesCount: 2,
+    };
+  }
+
+  async reasonBuyerPersonas(productName: string, productCategory: string, region: string): Promise<BuyerPersona[]> {
+    const normalizedProductName = productName.trim();
+    const normalizedProductCategory = productCategory.trim();
+    const normalizedRegion = region.trim();
+    const fallbackRefined = () =>
+      this.refinePersonas(
+        this.fallbackBuyerPersonas(normalizedProductName, normalizedProductCategory),
+        normalizedProductName,
+        normalizedProductCategory,
+      );
+
+    if (!this.client) {
+      return fallbackRefined();
+    }
+
+    const cacheKey = this.buildPersonaCacheKey(
+      normalizedProductName,
+      normalizedProductCategory,
+      normalizedRegion,
+    );
+    const cached = this.getCachedPersonas(cacheKey);
+    if (cached) return cached;
+
+    const inFlight = this.inFlightPersonaResults.get(cacheKey);
+    if (inFlight) return inFlight;
+
+    if (this.personaRateLimitOpenUntil > Date.now()) {
+      const fallback = fallbackRefined();
+      this.setCachedPersonas(cacheKey, fallback, Math.min(60_000, this.personaRateLimitCooldownMs));
+      this.logger.warn('Persona AI cooldown active after recent rate limit; returning fallback personas.');
+      return fallback;
+    }
+
+    const targetPersonaCount = 6;
+
+    const systemPrompt = `You are a wholesale market research analyst with deep experience across
+product categories including food & beverage, industrial supplies, apparel,
+health & beauty, electronics, home goods, and building materials.
+
+Generate distinct buyer personas for wholesale products based on buying
+behavior and business logic.
+
+Critical constraints:
+- Each persona must represent a different buyer type.
+- Include at least one small independent buyer and one larger regional/national buyer.
+- Do not assume retail by default; consider distributors, resellers, institutions, and operators where relevant.
+- Do not bias toward any single channel unless product constraints clearly require it.
+- Avoid demographic stereotypes.
+- Anchor all outputs to the exact product name and category.
+- If product signals casual apparel (hoodie/pullover/streetwear), avoid formal uniform/workwear personas unless explicitly signaled.
+
+Return ONLY valid JSON.`;
+
+    const userPrompt = `Generate ${targetPersonaCount} distinct wholesale buyer personas.
+
+Product: ${normalizedProductName}
+Product Category: ${normalizedProductCategory}
+Target Region: ${normalizedRegion}
+Price tier: unknown
+Minimum order quantity: unknown
+
+For each persona include these fields:
+- id
+- name
+- businessType
+- reasoning
+
+Where:
+- name is a concise persona label.
+- businessType is the buyer type/channel.
+- reasoning must summarize:
+  1) buyer type and business description,
+  2) why they buy (job-to-be-done),
+  3) key purchase criteria,
+  4) likely objections,
+  5) preferred reach channel,
+  6) volume range and purchase frequency.
+
+Also include "excludedSegmentsNote" describing any intentionally excluded segments and why.
+
+Return JSON exactly:
+{
+  "personas": [
+    {
+      "id": "persona_001",
+      "name": "...",
+      "businessType": "...",
+      "reasoning": "..."
+    }
+  ],
+  "excludedSegmentsNote": "..."
+}`;
+
+    const pending = (async (): Promise<BuyerPersona[]> => {
+      try {
+        const text = await this.generateTextWithSystem(
+          systemPrompt,
+          userPrompt,
+          1300,
+          this.personaTimeoutMs,
+          this.personaRetryMaxAttempts,
+        );
+        const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+        const personas = Array.isArray(parsed.personas)
+          ? parsed.personas
+              .map((item, index) => {
+                const name = String(item.name ?? '').trim();
+                const businessType = String(item.businessType ?? '').trim();
+                const reasoning = String(item.reasoning ?? '').trim();
+                if (!name || !businessType || !reasoning) return null;
+                return {
+                  id: this.normalizePersonaId(String(item.id ?? ''), index),
+                  name,
+                  businessType,
+                  reasoning,
+                } satisfies BuyerPersona;
+              })
+              .filter((item): item is BuyerPersona => !!item)
+          : [];
+
+        const refined = this.refinePersonas(personas, normalizedProductName, normalizedProductCategory);
+        const output = refined.length >= 2 ? refined.slice(0, 12) : fallbackRefined();
+        this.setCachedPersonas(cacheKey, output);
+        return output;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const messageLower = message.toLowerCase();
+        const status = this.errorStatusCode(err);
+        const rateLimited = status === 429 || messageLower.includes('rate limit') || messageLower.includes('429');
+
+        if (rateLimited) {
+          this.personaRateLimitOpenUntil = Date.now() + this.personaRateLimitCooldownMs;
+          this.logger.warn(
+            `Persona AI rate limited; enabling cooldown for ${this.personaRateLimitCooldownMs}ms.`,
+          );
+        }
+
+        this.logger.error(`AI persona reasoning failed: ${message}`);
+        const fallback = fallbackRefined();
+        this.setCachedPersonas(
+          cacheKey,
+          fallback,
+          rateLimited ? Math.min(60_000, this.personaRateLimitCooldownMs) : 30_000,
+        );
+        return fallback;
+      }
+    })();
+
+    this.inFlightPersonaResults.set(cacheKey, pending);
+    try {
+      return await pending;
+    } finally {
+      this.inFlightPersonaResults.delete(cacheKey);
+    }
+  }
+
+  async generateQueriesForPersonas(
+    productName: string,
+    productCategory: string,
+    region: string,
+    personas: BuyerPersona[],
+    mode: QueryGenerationMode = 'standard',
+  ): Promise<PersonaQuerySet[]> {
+    const config = this.resolveQueryGenerationConfig(mode);
+    if (!personas.length) {
+      return [];
+    }
+
+    if (!this.client) {
+      return personas.map((persona) => this.fallbackQueriesForPersona(persona, productName, region, config));
+    }
+
+    const systemPrompt = `You are a search query specialist for B2B lead generation scraping.
+You generate search queries that find real businesses, not buyer intent phrases.
+
+Query rules by source:
+- googleMaps: 3-5 words, "{business category} {location}",
+  never include product name or buyer intent words
+- openWeb: 5-10 words, category plus product type plus location,
+  used as a Google search string
+- directories: 2-4 words, industry category only, no location
+
+Query counts:
+- googleMaps: ${config.googleMapsCount} queries
+- openWeb: ${config.openWebCount} queries
+- directories: ${config.directoriesCount} queries
+
+Grounding and drift prevention:
+- Use productName and productCategory as hard constraints.
+- Keep queries specific to the persona businessType and the target product family.
+- Do NOT introduce workwear/uniform/formalwear language unless explicitly present in productName/productCategory.
+- For casual clothing items (e.g., hoodies/pullovers), prefer casual apparel, lifestyle retail, merch, and streetwear phrasing.
+
+Return ONLY valid JSON. No preamble, no markdown.`;
+
+    const userPrompt = `Product: ${productName}
+Product Category: ${productCategory}
+Region: ${region}
+Personas: ${JSON.stringify(personas)}
+
+Generate search queries for each persona across all three source types.
+
+Return JSON:
+{
+  "personas": [
+    {
+      "id": string,
+      "queries": {
+        "googleMaps": string[],
+        "openWeb": string[],
+        "directories": string[]
+      }
+    }
+  ]
+}`;
+
+    try {
+      const text = await this.generateTextWithSystem(
+        systemPrompt,
+        userPrompt,
+        1600,
+        this.queryTimeoutMs,
+      );
+      const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const row of parsed.personas ?? []) {
+        const id = String(row.id ?? '').trim().toLowerCase();
+        if (!id) continue;
+        byId.set(id, row);
+      }
+
+      return personas.map((persona) => {
+        const row = byId.get(persona.id.toLowerCase());
+        const rawQueries = (row?.queries ?? {}) as Record<string, unknown>;
+        const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
+
+        const googleMaps = this.normalize(
+          [
+            ...((Array.isArray(rawQueries.googleMaps) ? rawQueries.googleMaps : []).map(String)),
+          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
+          config.googleMapsCount,
+        );
+
+        const openWeb = this.normalize(
+          [
+            ...((Array.isArray(rawQueries.openWeb) ? rawQueries.openWeb : []).map(String)),
+          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
+          config.openWebCount,
+        );
+
+        const directories = this.normalize(
+          [
+            ...((Array.isArray(rawQueries.directories) ? rawQueries.directories : []).map(String)),
+          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
+          config.directoriesCount,
+        );
+
+        return {
+          id: persona.id,
+          queries: {
+            googleMaps: this.mergeAiWithFallback(googleMaps, fallback.queries.googleMaps, config.googleMapsCount),
+            openWeb: this.mergeAiWithFallback(openWeb, fallback.queries.openWeb, config.openWebCount),
+            directories: this.mergeAiWithFallback(directories, fallback.queries.directories, config.directoriesCount),
+          },
+        };
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AI query generation failed: ${message}`);
+      return personas.map((persona) => this.fallbackQueriesForPersona(persona, productName, region, config));
+    }
+  }
+
+  async generatePersonaQuerySet(
+    productName: string,
+    productCategory: string,
+    region: string,
+    mode: QueryGenerationMode = 'standard',
+  ): Promise<Array<BuyerPersona & PersonaQuerySet['queries']>> {
+    const personas = await this.reasonBuyerPersonas(productName, productCategory, region);
+    const querySets = await this.generateQueriesForPersonas(productName, productCategory, region, personas, mode);
+    const queryById = new Map(querySets.map((row) => [row.id, row.queries] as const));
+
+    return personas.map((persona) => {
+      const fallback = this.fallbackQueriesForPersona(
+        persona,
+        productName,
+        region,
+        this.resolveQueryGenerationConfig(mode),
+      );
+      const queries = queryById.get(persona.id) ?? fallback.queries;
+      return {
+        ...persona,
+        googleMaps: queries.googleMaps,
+        openWeb: queries.openWeb,
+        directories: queries.directories,
+      };
+    });
+  }
+
+  private truncateText(value: string | null | undefined, maxChars: number): string {
+    const normalized = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return '';
+    if (normalized.length <= maxChars) return normalized;
+    return `${normalized.slice(0, Math.max(1, maxChars - 3)).trim()}...`;
+  }
+
+  private normalizeEnrichmentInput(raw: EnrichmentInput): EnrichmentInput {
+    const companyName = this.truncateText(raw.companyName, 160) || 'Unknown company';
+    const descriptionSnippet = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars);
+    const location = this.truncateText(raw.location, 120);
+
+    return {
+      companyName,
+      descriptionSnippet: descriptionSnippet || undefined,
+      location: location || undefined,
+    };
+  }
+
+  private enrichmentInputKey(raw: EnrichmentInput): string {
+    return [
+      raw.companyName.trim().toLowerCase(),
+      (raw.location ?? '').trim().toLowerCase(),
+      (raw.descriptionSnippet ?? '').trim().toLowerCase(),
+    ].join('||');
+  }
+
+  private chunkArray<T>(items: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      out.push(items.slice(i, i + size));
+    }
+    return out;
+  }
+
+  private profileBlockForEnrichment(profile: ProductProfile | null): string {
+    if (!profile) {
+      return 'No product profile configured; score conservatively.';
+    }
+
+    return [
+      `Product: ${profile.productName}`,
+      `Description: ${profile.description}`,
+      `Target industries: ${profile.targetIndustries.join(', ')}`,
+      `Target regions: ${profile.targetRegions.join(', ')}`,
+      `Company size: ${profile.targetCompanySize ?? 'any'}`,
+      `Fit keywords: ${profile.fitKeywords.join(', ')}`,
+    ].join('\n');
+  }
+
+  private companiesBlockForEnrichment(raws: EnrichmentInput[]): string {
+    return raws
+      .map((raw, index) => {
+        const context = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars) || 'none';
+        const location = this.truncateText(raw.location, 120) || 'unknown';
+        return `${index + 1}. companyName=${raw.companyName}\n   location=${location}\n   context=${context}`;
+      })
+      .join('\n');
+  }
+
+  private normalizePoorFitSignals(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    return this.normalize(
+      value
+        .map((item) => String(item).trim().toLowerCase())
+        .filter((item) => /^[a-z0-9_\-\s]{2,80}$/i.test(item)),
+      12,
+    );
+  }
+
+  private fallbackEnrichmentSummary(raw: EnrichmentInput, reason: string): string {
+    const context = this.truncateText(raw.descriptionSnippet, 220);
+    if (!context) {
+      return `${reason} ${raw.companyName} requires manual review.`;
+    }
+    return `${reason} ${raw.companyName} appears relevant to: ${context}`;
+  }
+
+  private fallbackEnrichmentResult(
+    raw: EnrichmentInput,
+    profile: ProductProfile | null,
+    reason: string,
+    signal: string,
+  ): EnrichmentResult {
+    const heuristicScore = profile ? this.scoreFit(raw, profile) : 0;
+    const poorFitSignals = [signal];
+    if (heuristicScore < 40) {
+      poorFitSignals.push('low_fit_score');
+    }
+
+    return {
+      industry: 'unknown',
+      summary: this.fallbackEnrichmentSummary(raw, reason),
+      score: heuristicScore,
+      poorFitSignals,
+    };
+  }
+
+  private normalizeEnrichmentResult(
+    raw: EnrichmentInput,
+    row: Record<string, unknown>,
+    profile: ProductProfile | null,
+  ): EnrichmentResult {
+    const modelScoreRaw = Number(row.score);
+    const hasModelScore = Number.isFinite(modelScoreRaw);
+    const modelScore = Math.min(100, Math.max(0, hasModelScore ? modelScoreRaw : 0));
+    const heuristicScore = profile ? this.scoreFit(raw, profile) : 0;
+    const score = hasModelScore
+      ? Math.round(modelScore * 0.8 + heuristicScore * 0.2)
+      : heuristicScore;
+
+    const industryRaw = String(row.industry ?? '').trim();
+    const summaryRaw = String(row.summary ?? '').trim();
+    const poorFitSignals = this.normalizePoorFitSignals(row.poorFitSignals);
+
+    if (score < 40 && !poorFitSignals.includes('low_fit_score')) {
+      poorFitSignals.push('low_fit_score');
+    }
+    if (hasModelScore && heuristicScore >= modelScore + 20 && !poorFitSignals.includes('score_adjusted_by_heuristic')) {
+      poorFitSignals.push('score_adjusted_by_heuristic');
+    }
+
+    return {
+      industry: industryRaw || 'unknown',
+      summary: summaryRaw || this.fallbackEnrichmentSummary(raw, 'Model returned limited detail.'),
+      score,
+      poorFitSignals,
+    };
+  }
+
+  private async enrichChunk(
+    raws: EnrichmentInput[],
+    profile: ProductProfile | null,
+    chunkIndex: number,
+    totalChunks: number,
+  ): Promise<EnrichmentResult[]> {
+    const profileBlock = this.profileBlockForEnrichment(profile);
+    const companiesBlock = this.companiesBlockForEnrichment(raws);
+
+    const prompt = `You are a wholesale sales analyst evaluating whether a prospect account is a good fit to carry or distribute a product.
+
+  Your job: give a clear, evidence-based verdict from provided facts. Do not invent facts.
+
+  Return ONLY valid JSON (no markdown) in this shape:
+  {"items":[{"index":1,"industry":"short category label","summary":"2-4 sentences","score":0-100,"poorFitSignals":["..."]}]}
+
+  Per company, evaluate these five dimensions (1-5), each with one-sentence rationale:
+  1) Channel fit
+  2) Category alignment
+  3) Volume potential
+  4) Operational fit
+  5) Strategic value
+
+  Then derive:
+  - overall fit tier: Strong / Moderate / Weak / Disqualify
+  - top 2 reasons to pursue
+  - top 2 risks/caution flags
+  - one specific next action
+  - unknown fields that most change assessment
+
+  Output mapping rules:
+  - score: integer 0-100, mapped from your five-dimension assessment and overall fit tier.
+  - summary: concise paragraph that includes fit tier, dimension highlights, pursue/risk points, and next action.
+  - poorFitSignals: concise machine-friendly flags (e.g., "channel_mismatch", "category_unknown", "volume_low", "operational_gap", "strategic_limited", "insufficient_data").
+
+  Scoring discipline:
+  - Return exactly ${raws.length} items.
+  - index is 1-based and maps to input order.
+  - Do not assign identical scores unless evidence is genuinely identical.
+  - If data is too thin for a dimension, mark it as insufficient data in reasoning and include "insufficient_data" in poorFitSignals.
+  - Do not default to Moderate as a hedge.
+  - Penalize product-family mismatch (e.g., formal/workwear-oriented account for a casual hoodie profile).
+
+  Product profile:
+  ${profileBlock}
+
+  Prospect accounts:
+  ${companiesBlock}`;
+
+    try {
+      const maxTokens = Math.min(
+        this.enrichmentBatchConfig.maxTokens,
+        Math.max(300, raws.length * 120),
+      );
+      const text = await this.generateTextWithSystem(
+        'You are a strict JSON API. Output JSON only and do not omit rows.',
+        prompt,
+        maxTokens,
+        this.enrichmentBatchConfig.timeoutMs,
+      );
+
+      const parsed = this.parseModelJson<{ items?: Array<Record<string, unknown>> }>(text);
+      const indexed = new Map<number, Record<string, unknown>>();
+      for (const row of parsed.items ?? []) {
+        const index = Number(row.index);
+        if (!Number.isFinite(index)) continue;
+        indexed.set(Math.trunc(index), row);
+      }
+
+      return raws.map((raw, idx) => {
+        const row = indexed.get(idx + 1);
+        if (!row) {
+          this.stats.enrichmentRowsFallback += 1;
+          return this.fallbackEnrichmentResult(raw, profile, 'Enrichment row missing.', 'enrichment_row_missing');
+        }
+
+        this.stats.enrichmentRowsModelAssisted += 1;
+        return this.normalizeEnrichmentResult(raw, row, profile);
+      });
+    } catch (err) {
+      this.stats.enrichmentBatchesFailed += 1;
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `AI enrichment chunk ${chunkIndex}/${totalChunks} failed for ${raws.length} leads: ${message}`,
+      );
+
+      return raws.map((raw) => {
+        this.stats.enrichmentRowsFallback += 1;
+        return this.fallbackEnrichmentResult(raw, profile, 'Enrichment failed: model error.', 'enrichment_error');
+      });
+    }
+  }
+
+  async enrichLeadsBatch(raws: EnrichmentInput[], profile: ProductProfile | null): Promise<EnrichmentResult[]> {
+    if (!raws.length) return [];
+
+    const normalized = raws.map((raw) => this.normalizeEnrichmentInput(raw));
+
+    if (!this.client) {
+      return normalized.map((raw) => {
+        this.stats.enrichmentRowsFallback += 1;
+        return this.fallbackEnrichmentResult(raw, profile, 'Enrichment skipped: configure AI provider.', 'ai_not_configured');
+      });
+    }
+
+    const unique: EnrichmentInput[] = [];
+    const indexByKey = new Map<string, number>();
+    const indexMap: number[] = [];
+    for (const raw of normalized) {
+      const key = this.enrichmentInputKey(raw);
+      const existing = indexByKey.get(key);
+      if (existing != null) {
+        indexMap.push(existing);
+        continue;
+      }
+      const next = unique.length;
+      unique.push(raw);
+      indexByKey.set(key, next);
+      indexMap.push(next);
+    }
+
+    if (unique.length < normalized.length) {
+      this.stats.enrichmentRowsDeduplicated += normalized.length - unique.length;
+    }
+
+    const chunks = this.chunkArray(unique, this.enrichmentBatchConfig.batchSize);
+    this.stats.enrichmentBatchesRequested += chunks.length;
+
+    const uniqueResults: EnrichmentResult[] = [];
+    for (const [i, chunk] of chunks.entries()) {
+      const chunkResults = await this.enrichChunk(chunk, profile, i + 1, chunks.length);
+      uniqueResults.push(...chunkResults);
+    }
+
+    return indexMap.map((idx) => {
+      const row = uniqueResults[idx];
+      return row ?? this.fallbackEnrichmentResult(normalized[idx], profile, 'Enrichment failed: no result.', 'enrichment_error');
+    });
+  }
+
+  async enrichLead(raw: EnrichmentInput, profile: ProductProfile | null): Promise<EnrichmentResult> {
+    const [result] = await this.enrichLeadsBatch([raw], profile);
+    return result ?? this.fallbackEnrichmentResult(this.normalizeEnrichmentInput(raw), profile, 'Enrichment failed: no result.', 'enrichment_error');
+  }
+
+  private ensureComplianceFooter(body: string, compliance: EmailComplianceProfile): string {
+    const hasSenderEmail = body.toLowerCase().includes(compliance.senderEmail.toLowerCase());
+    const hasAddress = body.toLowerCase().includes(compliance.postalAddress.toLowerCase());
+    const hasUnsub = /unsubscribe|opt\s*out|stop\s+receiving/i.test(body);
+
+    if (hasSenderEmail && hasAddress && hasUnsub) {
+      return body;
+    }
+
+    const footer = [
+      '',
+      '--',
+      `${compliance.senderName}`,
+      `Email: ${compliance.senderEmail}`,
+      `Address: ${compliance.postalAddress}`,
+      `${compliance.unsubscribeText}`,
+    ].join('\n');
+
+    return `${body.trim()}\n${footer}`;
+  }
+
+  async generateEmailDraftsBatch(
+    inputs: EmailDraftInput[],
+    compliance: EmailComplianceProfile,
+  ): Promise<EmailDraftOutput[]> {
+    if (!inputs.length) return [];
+
+    const fallback = inputs.map((lead) => {
+      const product = lead.productName?.trim() || 'your offering';
+      const summary = lead.summary?.trim() || `I thought ${product} could be relevant to ${lead.companyName}.`;
+      const baseBody = `Hi ${lead.companyName} team,\n\n${summary}\n\nIf helpful, I can share a brief overview and next steps in a short follow-up.\n\nBest,\n${compliance.senderName}`;
+      return {
+        leadId: lead.leadId,
+        subject: `${product} for ${lead.companyName}`,
+        body: this.ensureComplianceFooter(baseBody, compliance),
+        recipients: lead.emails,
+      } satisfies EmailDraftOutput;
+    });
+
+    if (!this.client) {
+      return fallback;
+    }
+
+    const leadBlock = inputs
+      .map((lead, i) => {
+        const context = [lead.summary, lead.industry, lead.location].filter(Boolean).join(' | ') || 'none';
+        return `${i + 1}. leadId=${lead.leadId}\n   companyName=${lead.companyName}\n   productName=${lead.productName ?? 'unknown'}\n   recipients=${lead.emails.join(', ') || 'none'}\n   context=${context}`;
+      })
+      .join('\n');
+
+    const userPrompt = `You are a senior wholesale sales rep writing direct outreach to prospective buyers.
+Write like a human: concise, specific, and free of filler phrases.
+
+Create compliant wholesale outreach drafts for each lead and return ONLY valid JSON.
+
+Required JSON format:
+{"items":[{"leadId":"...","subject":"...","body":"..."}]}
+
+Requirements:
+- Return exactly ${inputs.length} items, one per leadId in the same order.
+- Use concise wholesale-sales language, not SaaS language.
+- Assume this is cold outreach unless lead context clearly implies follow-up/re-engagement.
+- Ground each draft in the exact lead context and product; do not use generic templates when context is available.
+- Mention one concrete context detail from the lead when available (industry, summary, or location).
+- Avoid making claims that are not present in the input.
+- Do NOT open with "I hope this finds you well", "I wanted to reach out", or variants.
+- Do NOT mention SaaS terms like free trial, per seat, onboarding.
+- Where relevant, use trade-aware language such as retailer margin, case-pack efficiency, distributor pull-through, or sell-through rates.
+- If context is unknown, keep it category-relevant and do not invent company-specific facts.
+- Produce three internal subject options for each lead:
+  (a) curiosity, (b) direct value, (c) personalized signal.
+  Then choose the strongest one and output only that as "subject".
+- Do an internal one-line self-critique of the draft and improve the weakest line before final output.
+- In each body include clear sender identity and contact details for compliance:
+  senderName=${compliance.senderName}
+  senderEmail=${compliance.senderEmail}
+  postalAddress=${compliance.postalAddress}
+  unsubscribeText=${compliance.unsubscribeText}
+- Ensure there is an unsubscribe mechanism sentence in each body.
+- Do not invent facts not present in input context.
+
+Body style:
+- Keep each body roughly 90-170 words.
+- Use short paragraphs and clear call-to-action.
+- Include a brief P.S. line only when it adds concrete value.
+
+Leads:
+${leadBlock}`;
+
+    try {
+      const text = await this.generateTextWithSystem(
+        'You are a strict JSON API. Output JSON only.',
+        userPrompt,
+        Math.min(this.systemMaxTokens, Math.max(700, inputs.length * 260)),
+        this.queryTimeoutMs,
+      );
+      const parsed = this.parseModelJson<{ items?: Array<Record<string, unknown>> }>(text);
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const row of parsed.items ?? []) {
+        const leadId = String(row.leadId ?? '').trim();
+        if (!leadId) continue;
+        byId.set(leadId, row);
+      }
+
+      return inputs.map((lead, idx) => {
+        const row = byId.get(lead.leadId) ?? {};
+        const subject = String(row.subject ?? fallback[idx].subject).trim() || fallback[idx].subject;
+        const bodyRaw = String(row.body ?? fallback[idx].body).trim() || fallback[idx].body;
+        return {
+          leadId: lead.leadId,
+          subject,
+          body: this.ensureComplianceFooter(bodyRaw, compliance),
+          recipients: lead.emails,
+        };
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AI email draft generation failed: ${message}`);
+      return fallback;
+    }
+  }
+
+  async suggestTargeting(
+    productName: string,
+    maxQueries = 4,
+    preferredRegion?: string,
+  ): Promise<TargetingSuggestion> {
+    const familyOverride = this.familyTargeting(productName);
+    if (familyOverride) {
+      return {
+        ...familyOverride,
+        queries: this.ensureQueryCount(
+          familyOverride.queries,
+          productName.trim(),
+          familyOverride.categories,
+          familyOverride.industries,
+          maxQueries,
+          preferredRegion,
+        ),
+      };
+    }
+
+    if (!this.client) {
+      return this.keywordFallback(productName, maxQueries, preferredRegion);
+    }
+
+    const regionLine = preferredRegion?.trim()
+      ? `Preferred region: ${preferredRegion.trim()}`
+      : 'Preferred region: none';
+
+    const prompt = `You are helping generate lead-search parameters for a B2B sales tool.
+Product name: ${productName}
+${regionLine}
+
+Return ONLY valid JSON with this shape:
+{"description":"short product description for profile","categories":["..."],"industries":["..."],"keywords":["..."],"queries":["..."]}
+
+Rules:
+- categories: 2-6 accurate product categories (example: HR Tech, Fintech, Supply Chain Software). Prefer buyer-side categories when possible.
+- industries: 3-6 buyer industries or company types that would actually purchase or resell this product. Do not return consumer retail niches unless the product is clearly consumer-only.
+- keywords: 4-8 short keyword phrases that signal B2B demand, supplier channels, or procurement intent.
+- queries: 3-8 search queries suitable for Google Maps or business directories.
+- queries must mention either a category or buyer industry so targeting is specific.
+  - prioritize narrow, high-intent buyer discovery over generic search terms.
+  - prefer buyer-side terms such as wholesale, distributor, supplier, reseller, procurement, purchasing, contractor, private label, mass market, discount, or big box buyers.
+- If the product is apparel or clothing, treat it as generic mass-market clothing unless the product name clearly signals premium fashion. Favor queries for basic clothing buyers, value apparel distributors, private label apparel buyers, discount clothing retailers, general merchandise apparel suppliers, and big box retail buyers.
+- If preferred region is provided, all queries must explicitly include that region.
+- Keep output practical and concise.`;
+
+    try {
+      const text = await this.generateText(prompt);
+      const parsed = this.parseModelJson<Partial<TargetingSuggestion>>(text);
+      const categories = Array.isArray(parsed.categories) ? parsed.categories.map(String) : [];
+      const industries = Array.isArray(parsed.industries) ? parsed.industries.map(String) : [];
+      const keywords = Array.isArray(parsed.keywords) ? parsed.keywords.map(String) : [];
+      const queries = Array.isArray(parsed.queries) ? parsed.queries.map(String) : [];
+      const description = String(parsed.description ?? '').trim();
+
+      const normalized = {
+        description:
+          description || `${productName.trim()} for business teams looking to improve outcomes.`,
+        categories: this.normalize(categories, 6),
+        industries: this.normalize(industries, 6),
+        keywords: this.normalize(keywords, 8),
+        queries: this.normalize(queries, Math.max(1, maxQueries)),
+      };
+
+      if (this.detectProductFamily(productName) === 'apparel' && !this.hasApparelSignal([description, ...normalized.categories, ...normalized.industries, ...normalized.keywords, ...normalized.queries])) {
+        return this.keywordFallback(productName, maxQueries, preferredRegion);
+      }
+
+      if (this.detectProductFamily(productName) === 'apparel' && this.hasSoftwareFinanceSignal([...normalized.categories, ...normalized.industries, ...normalized.keywords])) {
+        return this.keywordFallback(productName, maxQueries, preferredRegion);
+      }
+
+      if (normalized.industries.length === 0 || normalized.queries.length === 0) {
+        return this.keywordFallback(productName, maxQueries, preferredRegion);
+      }
+
+      return {
+        description: normalized.description,
+        categories: normalized.categories,
+        industries: normalized.industries,
+        keywords: normalized.keywords,
+        queries: this.ensureQueryCount(
+          normalized.queries,
+          productName.trim(),
+          normalized.categories,
+          normalized.industries,
+          maxQueries,
+          preferredRegion,
+        ),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AI targeting generation failed: ${message}`);
+      return this.keywordFallback(productName, maxQueries, preferredRegion);
+    }
+  }
+
+  async suggestProspectDomains(query: string, maxDomains = 6): Promise<string[]> {
+    const embedded = (query.match(/\b[a-z0-9-]+\.(?:com|io|ai|co|net|org|ca)\b/gi) ?? []).map(
+      String,
+    );
+
+    if (!this.client) {
+      return Array.from(new Set(embedded)).slice(0, maxDomains);
+    }
+
+    const prompt = `Given this B2B prospecting query, return ONLY valid JSON in the shape {"domains":["example.com"]}.
+
+Query: ${query}
+
+Rules:
+- Return 0 to ${Math.max(1, maxDomains)} likely company or organization domains relevant to the query.
+- Do NOT include search engines, software review sites, social networks, forums, encyclopedias, or app marketplaces.
+- Prefer domains likely to have direct company/contact pages.
+- Use bare domains only (no protocol, no path).`;
+
+    try {
+      const text = await this.generateText(prompt);
+      const parsed = this.parseModelJson<DomainSuggestion>(text);
+      const normalized = this.normalize(
+        Array.isArray(parsed.domains) ? parsed.domains.map((d) => String(d).toLowerCase()) : [],
+        maxDomains,
+      ).filter((d) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(d));
+
+      const out = Array.from(new Set([...embedded, ...normalized])).slice(0, maxDomains);
+      return out;
+    } catch {
+      return Array.from(new Set(embedded)).slice(0, maxDomains);
+    }
+  }
+}

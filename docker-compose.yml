@@ -34,7 +34,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
       target: development
-    command: npm run start:dev
+    command: npm run start
     ports:
       - "${BACKEND_PORT:-4000}:4000"
     env_file:
@@ -46,7 +46,13 @@ services:
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
       SCRAPER_REQUIRE_DOMAIN_ALLOWLIST: ${SCRAPER_REQUIRE_DOMAIN_ALLOWLIST:-false}
       SCRAPER_REQUIRE_TERMS_ALLOW: ${SCRAPER_REQUIRE_TERMS_ALLOW:-false}
-      AI_MODEL: ${AI_MODEL:-qwen-plus}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-45000}
+      AI_PERSONA_TIMEOUT_MS: ${AI_PERSONA_TIMEOUT_MS:-20000}
+      AI_QUERY_TIMEOUT_MS: ${AI_QUERY_TIMEOUT_MS:-25000}
+      AI_MAX_TOKENS_TEXT: ${AI_MAX_TOKENS_TEXT:-256}
+      AI_MAX_TOKENS_SYSTEM: ${AI_MAX_TOKENS_SYSTEM:-512}
       TIER2_ENABLED: ${TIER2_ENABLED:-true}
       TIER2_MAX_CONCURRENCY: ${TIER2_MAX_CONCURRENCY:-2}
       AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-8}
@@ -66,7 +72,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
       target: development
-    command: npm run start:worker:dev
+    command: node -r ts-node/register -r tsconfig-paths/register src/worker.ts
     env_file:
       - .env
     environment:
@@ -75,7 +81,13 @@ services:
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
       SCRAPER_REQUIRE_DOMAIN_ALLOWLIST: ${SCRAPER_REQUIRE_DOMAIN_ALLOWLIST:-false}
       SCRAPER_REQUIRE_TERMS_ALLOW: ${SCRAPER_REQUIRE_TERMS_ALLOW:-false}
-      AI_MODEL: ${AI_MODEL:-qwen-plus}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-45000}
+      AI_PERSONA_TIMEOUT_MS: ${AI_PERSONA_TIMEOUT_MS:-20000}
+      AI_QUERY_TIMEOUT_MS: ${AI_QUERY_TIMEOUT_MS:-25000}
+      AI_MAX_TOKENS_TEXT: ${AI_MAX_TOKENS_TEXT:-256}
+      AI_MAX_TOKENS_SYSTEM: ${AI_MAX_TOKENS_SYSTEM:-512}
       TIER2_ENABLED: ${TIER2_ENABLED:-true}
       TIER2_MAX_CONCURRENCY: ${TIER2_MAX_CONCURRENCY:-2}
       AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-8}

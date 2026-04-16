@@ -4,7 +4,7 @@ import { load } from 'cheerio';
 import { chromium, type Browser } from 'playwright';
 import { filterBusinessEmails } from '../common/email-blocklist';
 import { LeadSourceType } from '../entities/enums';
-import { QwenService } from '../qwen/qwen.service';
+import { AiService } from '../ai/ai.service';
 import { ScraperService } from './scraper.service';
 import { parseHtmlPage, sortUrlsByCrawlPriority } from './html.util';
 import { registrableHost, sameRegistrableDomain } from './url.util';
@@ -26,15 +26,33 @@ export type WebsiteLeadPayload = {
 @Injectable()
 export class WebsiteAdapter {
   private readonly logger = new Logger(WebsiteAdapter.name);
+  private readonly suggestedDomainCache = new Map<string, { domains: string[]; expiresAt: number }>();
 
   constructor(
     private readonly scraper: ScraperService,
     private readonly config: ConfigService,
-    private readonly qwen: QwenService,
+    private readonly ai: AiService,
   ) {}
 
   private maxDepth(): number {
     return Math.max(0, Math.min(6, Number(this.config.get('SCRAPER_CRAWL_DEPTH') ?? 2)));
+  }
+
+  private normalizeCompanyName(value: string): string {
+    const trimmed = value.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return trimmed;
+
+    const domainLike = trimmed.replace(/^www\./i, '').toLowerCase();
+    if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domainLike)) {
+      const noTld = domainLike.replace(/\.[a-z]{2,}$/i, '');
+      const label = noTld.split('.').pop() ?? noTld;
+      return label
+        .replace(/[-_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    return trimmed.replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '').replace(/\s+/g, ' ').trim();
   }
 
   private maxPages(): number {
@@ -51,6 +69,45 @@ export class WebsiteAdapter {
 
   private maxDiscoveredDomains(): number {
     return Math.max(1, Math.min(12, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 5)));
+  }
+
+  private domainAiTopUpThreshold(): number {
+    return Math.max(
+      0,
+      Math.min(
+        this.maxDiscoveredDomains(),
+        Number(this.config.get('SCRAPER_AI_DOMAIN_TOPUP_THRESHOLD') ?? 3),
+      ),
+    );
+  }
+
+  private aiDomainSuggestionCacheTtlMs(): number {
+    return Math.max(0, Number(this.config.get('SCRAPER_AI_DOMAIN_CACHE_TTL_MS') ?? 300_000));
+  }
+
+  private normalizeDomainSuggestionKey(query: string): string {
+    return query.trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  private getCachedDomainSuggestions(query: string): string[] | null {
+    const key = this.normalizeDomainSuggestionKey(query);
+    const cached = this.suggestedDomainCache.get(key);
+    if (!cached) return null;
+    if (cached.expiresAt <= Date.now()) {
+      this.suggestedDomainCache.delete(key);
+      return null;
+    }
+    return [...cached.domains];
+  }
+
+  private setCachedDomainSuggestions(query: string, domains: string[]): void {
+    const ttl = this.aiDomainSuggestionCacheTtlMs();
+    if (ttl <= 0) return;
+    const key = this.normalizeDomainSuggestionKey(query);
+    this.suggestedDomainCache.set(key, {
+      domains: [...domains],
+      expiresAt: Date.now() + ttl,
+    });
   }
 
   private async fetchWithRetry(url: string, init: RequestInit, attempts = 2): Promise<Response> {
@@ -131,7 +188,7 @@ export class WebsiteAdapter {
         .trim() || host;
 
       return {
-        companyName,
+        companyName: this.normalizeCompanyName(companyName),
         domain,
         emails: [],
         consentBasisUrl: seed,
@@ -207,21 +264,30 @@ export class WebsiteAdapter {
     if (seeds.length === 0) {
       seeds = await this.discoverFromJina(prependHints(query));
     }
-    const aiDomains = await this.qwen.suggestProspectDomains(prependHints(query), this.maxDiscoveredDomains());
-    const aiSeeds = aiDomains
-      .map((d) => d.trim().toLowerCase())
-      .filter((d) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(d))
-      .filter((d) => !this.isExcludedDiscoveryHost(d))
-      .map((d) => `https://${d}/`);
+    if (seeds.length <= this.domainAiTopUpThreshold()) {
+      const aiSeedQuery = prependHints(query);
+      const cachedDomains = this.getCachedDomainSuggestions(aiSeedQuery);
+      const aiDomains =
+        cachedDomains ??
+        (await this.ai.suggestProspectDomains(aiSeedQuery, this.maxDiscoveredDomains()));
+      if (!cachedDomains) {
+        this.setCachedDomainSuggestions(aiSeedQuery, aiDomains);
+      }
+      const aiSeeds = aiDomains
+        .map((d) => d.trim().toLowerCase())
+        .filter((d) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(d))
+        .filter((d) => !this.isExcludedDiscoveryHost(d))
+        .map((d) => `https://${d}/`);
 
-    if (aiSeeds.length > 0) {
-      const merged = Array.from(new Set([...aiSeeds, ...seeds])).slice(0, this.maxDiscoveredDomains());
-      seeds = merged;
-      await this.scraper.addComplianceDecision(
-        `search:${query}`,
-        true,
-        `domain_discovery_ai_candidates_${aiSeeds.length}`,
-      );
+      if (aiSeeds.length > 0) {
+        const merged = Array.from(new Set([...aiSeeds, ...seeds])).slice(0, this.maxDiscoveredDomains());
+        seeds = merged;
+        await this.scraper.addComplianceDecision(
+          `search:${query}`,
+          true,
+          `domain_discovery_ai_candidates_${aiSeeds.length}`,
+        );
+      }
     }
 
     this.logger.log(`Discovered ${seeds.length} candidate domains for query: ${query}`);
@@ -541,7 +607,7 @@ export class WebsiteAdapter {
       const initialSummary = snippets[0] || '';
 
       return {
-        companyName,
+        companyName: this.normalizeCompanyName(companyName),
         domain,
         emails,
         consentBasisUrl,

@@ -12,6 +12,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
 import { Logger } from 'nestjs-pino';
 import { QUEUE_ENRICH, QUEUE_SCRAPE } from './queues/queue.constants';
+import { QUEUE_COMPANY_FIT } from './company-fit/company-fit.queue';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
@@ -35,8 +36,9 @@ async function bootstrap() {
   serverAdapter.setBasePath('/admin/queues');
   const scrapeQueue = app.get<Queue>(getQueueToken(QUEUE_SCRAPE));
   const enrichQueue = app.get<Queue>(getQueueToken(QUEUE_ENRICH));
+  const companyFitQueue = app.get<Queue>(getQueueToken(QUEUE_COMPANY_FIT));
   createBullBoard({
-    queues: [new BullMQAdapter(scrapeQueue), new BullMQAdapter(enrichQueue)],
+    queues: [new BullMQAdapter(scrapeQueue), new BullMQAdapter(enrichQueue), new BullMQAdapter(companyFitQueue)],
     serverAdapter,
   });
   const queueUser = config.get<string>('QUEUE_ADMIN_USER');

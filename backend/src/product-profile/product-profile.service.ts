@@ -12,7 +12,7 @@ import {
   QuerySourceOrigin,
   QuerySourceType,
 } from '../entities/enums';
-import { BuyerPersona, QueryGenerationMode, QwenService } from '../qwen/qwen.service';
+import { BuyerPersona, QueryGenerationMode, AiService } from '../ai/ai.service';
 import { ScrapeJobsService } from '../scrape-jobs/scrape-jobs.service';
 import { CreateProductProfileDto } from './dto/create-product-profile.dto';
 import { GenerateLeadsDto } from './dto/generate-leads.dto';
@@ -32,7 +32,7 @@ export class ProductProfileService {
     private readonly personas: Repository<Persona>,
     @InjectRepository(Query)
     private readonly queries: Repository<Query>,
-    private readonly qwen: QwenService,
+    private readonly ai: AiService,
     private readonly scrapeJobs: ScrapeJobsService,
   ) {}
 
@@ -384,34 +384,20 @@ export class ProductProfileService {
     const region = dto.region.trim();
     const mode = this.resolveGenerationMode(dto.generationMode);
     const profile = await this.resolveProfileForQuerySet(dto);
-    const personas = await this.qwen.reasonBuyerPersonas(
+
+    const generated = await this.ai.generatePersonasAndQueries(
       profile.productName,
       profile.productCategory ?? dto.productCategory,
       region,
-    );
-    const querySets = await this.qwen.generateQueriesForPersonas(
-      profile.productName,
-      region,
-      personas,
       mode,
     );
-    const byId = new Map(querySets.map((row) => [row.id, row.queries] as const));
-    const generated = personas.map((persona) => {
-      const queries = byId.get(persona.id) ?? { googleMaps: [], openWeb: [], directories: [] };
-      return {
-        ...persona,
-        googleMaps: queries.googleMaps,
-        openWeb: queries.openWeb,
-        directories: queries.directories,
-      };
-    });
 
     return this.persistGeneratedQuerySet(profile, region, generated);
   }
 
   async reasonQuerySetPersonas(dto: GenerateQuerySetDto) {
     const region = dto.region.trim();
-    const personas = await this.qwen.reasonBuyerPersonas(
+    const personas = await this.ai.reasonBuyerPersonas(
       dto.productName.trim(),
       dto.productCategory.trim(),
       region,
@@ -438,8 +424,9 @@ export class ProductProfileService {
       reasoning: row.reasoning.trim(),
     }));
 
-    const querySets = await this.qwen.generateQueriesForPersonas(
+    const querySets = await this.ai.generateQueriesForPersonas(
       profile.productName,
+      profile.productCategory ?? dto.productCategory,
       region,
       personas,
       mode,
@@ -593,7 +580,7 @@ export class ProductProfileService {
     await this.queries.delete({ querySetId: id });
     await this.personas.delete({ querySetId: id });
 
-    const generated = await this.qwen.generatePersonaQuerySet(
+    const generated = await this.ai.generatePersonasAndQueries(
       profile.productName,
       profile.productCategory ?? profile.productName,
       querySet.region,
@@ -797,7 +784,7 @@ export class ProductProfileService {
     const sourceType = dto.sourceType ?? LeadSourceType.GOOGLE_MAPS;
     const maxQueries = dto.maxQueries ?? 4;
     const targetRegion = dto.targetRegion?.trim() || 'Ontario, Canada';
-    const targeting = await this.qwen.suggestTargeting(dto.productName, maxQueries, targetRegion);
+    const targeting = await this.ai.suggestTargeting(dto.productName, maxQueries, targetRegion);
 
     const profile = await this.create({
       productName: dto.productName.trim(),

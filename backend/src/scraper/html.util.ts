@@ -1,5 +1,5 @@
 import { load } from 'cheerio';
-import { extractEmailsFromText, extractEmailsFromMailtoHrefs } from './extract-emails';
+import { extractEmailsFromText, extractEmailsFromMailtoHrefs, isLikelyScrapedEmail } from './extract-emails';
 import { normalizeHref, pathPriority, sameRegistrableDomain } from './url.util';
 
 export type PageParseResult = {
@@ -26,7 +26,7 @@ export function parseHtmlPage(html: string, pageUrl: string, siteRootUrl: string
     const h = $(el).attr('href');
     if (h) {
       const addr = h.replace(/^mailto:/i, '').split('?')[0]?.trim();
-      if (addr) rawEmails.add(addr.toLowerCase());
+      if (addr && isLikelyScrapedEmail(addr)) rawEmails.add(addr.toLowerCase());
     }
   });
 

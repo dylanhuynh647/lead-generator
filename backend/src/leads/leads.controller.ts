@@ -16,6 +16,7 @@ import { LeadQueryDto } from './dto/lead-query.dto';
 import { BulkLeadActionDto } from './dto/bulk-lead-action.dto';
 import { UpdateLeadStatusDto } from './dto/update-lead-status.dto';
 import { UpdateLeadTagsDto } from './dto/update-lead-tags.dto';
+import { CreateEmailDraftsDto } from './dto/create-email-drafts.dto';
 import { filterBusinessEmails } from '../common/email-blocklist';
 
 @Controller('leads')
@@ -56,6 +57,11 @@ export class LeadsController {
   @Post('bulk')
   bulk(@Body() dto: BulkLeadActionDto) {
     return this.leads.bulkAction(dto);
+  }
+
+  @Post('email-drafts')
+  createEmailDrafts(@Body() dto: CreateEmailDraftsDto) {
+    return this.leads.createEmailDrafts(dto.leadIds);
   }
 
   @Get(':id/agent-runs')

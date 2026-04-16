@@ -11,6 +11,11 @@ import { PlatformSettings } from '../entities/platform-settings.entity';
 import { ComplianceDecision } from '../entities/compliance-decision.entity';
 import { AgentRunLog } from '../entities/agent-run-log.entity';
 import { Persona } from '../entities/persona.entity';
+import { EmailEngineJob } from '../entities/email-engine-job.entity';
+import { EmailMessageRecord } from '../entities/email-message-record.entity';
+import { IcpConfig } from '../entities/icp-config.entity';
+import { CompanyFitRecord } from '../entities/company-fit-record.entity';
+import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
 
 @Module({
   imports: [
@@ -31,6 +36,11 @@ import { Persona } from '../entities/persona.entity';
           PlatformSettings,
           ComplianceDecision,
           AgentRunLog,
+          EmailEngineJob,
+          EmailMessageRecord,
+          IcpConfig,
+          CompanyFitRecord,
+          CompanyFitRunLog,
         ],
         synchronize: config.get('NODE_ENV') !== 'production',
         logging: config.get('NODE_ENV') === 'development' ? ['error', 'warn'] : false,

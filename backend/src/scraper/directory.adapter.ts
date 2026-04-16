@@ -21,6 +21,10 @@ export class DirectoryAdapter {
     return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 60_000);
   }
 
+  private crawlTimeoutMs(): number {
+    return Number(this.config.get('SCRAPER_DIRECTORY_CRAWL_TIMEOUT_MS') ?? 12_000);
+  }
+
   /**
    * @param query Full profile URL, or Crunchbase org slug (e.g. `acme-corp`), or path `organization/acme-corp`.
    */
@@ -132,16 +136,32 @@ export class DirectoryAdapter {
       }
 
       const companyName = meta.companyName || 'Company';
-      const siteLead = await this.website.crawlFromSeed(meta.website, {
-        sourceType: LeadSourceType.DIRECTORY,
-        sourceUrl: profileUrl,
-        searchQuery: query,
-        companyNameHint: companyName,
-        locationHint: meta.location || undefined,
-        industryHint: meta.industry || undefined,
-      });
+      const siteLead = await withTimeout(
+        this.website.crawlFromSeed(meta.website, {
+          sourceType: LeadSourceType.DIRECTORY,
+          sourceUrl: profileUrl,
+          searchQuery: query,
+          companyNameHint: companyName,
+          locationHint: meta.location || undefined,
+          industryHint: meta.industry || undefined,
+        }),
+        this.crawlTimeoutMs(),
+      ).catch(() => null);
 
-      if (!siteLead) return null;
+      if (!siteLead) {
+        return {
+          companyName,
+          domain: null,
+          emails: [],
+          consentBasisUrl: profileUrl,
+          sourceUrl: profileUrl,
+          searchQuery: query,
+          initialSummary: meta.initialSummary || `Directory profile captured for query: ${query}`,
+          location: meta.location || undefined,
+          industry: meta.industry || undefined,
+          sourceType: LeadSourceType.DIRECTORY,
+        };
+      }
 
       if (meta.initialSummary && !siteLead.initialSummary) {
         siteLead.initialSummary = meta.initialSummary;
@@ -175,4 +195,16 @@ export class DirectoryAdapter {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let handle: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (handle) clearTimeout(handle);
+  }
 }

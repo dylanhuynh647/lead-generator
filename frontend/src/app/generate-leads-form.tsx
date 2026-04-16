@@ -97,12 +97,6 @@ const SOURCE_LABELS: Record<QuerySourceType, string> = {
   directories: "Directories",
 };
 
-const SOURCE_HINTS: Record<QuerySourceType, string> = {
-  googleMaps: "3-5 words, business category + location",
-  openWeb: "5-10 words, category + product + location",
-  directories: "2-4 words, industry category only",
-};
-
 function cloneQueries(queries: PersonaQueries): PersonaQueries {
   return {
     googleMaps: queries.googleMaps.map((query) => ({ ...query })),
@@ -138,6 +132,7 @@ export default function GenerateLeadsForm() {
   const [error, setError] = useState<string | null>(null);
   const [aiStage, setAiStage] = useState<AiStage>("idle");
   const [personaPreview, setPersonaPreview] = useState<PersonaPreview[]>([]);
+  const [expandedPersonaIds, setExpandedPersonaIds] = useState<string[]>([]);
   const tempId = useRef(0);
 
   const nextTempId = (): string => {
@@ -178,7 +173,14 @@ export default function GenerateLeadsForm() {
   function setFromQuerySet(data: QuerySetResponse) {
     setQuerySet(data);
     setDraftPersonas(clonePersonas(data.personas));
+    setExpandedPersonaIds(data.personas.slice(0, 1).map((persona) => persona.id));
     setDirty(false);
+  }
+
+  function togglePersonaExpanded(personaId: string) {
+    setExpandedPersonaIds((prev) =>
+      prev.includes(personaId) ? prev.filter((id) => id !== personaId) : [...prev, personaId],
+    );
   }
 
   async function saveDraft(options?: { silent?: boolean }): Promise<QuerySetResponse | null> {
@@ -430,6 +432,7 @@ export default function GenerateLeadsForm() {
         },
       },
     ]);
+    setExpandedPersonaIds((prev) => [...prev, id]);
     setDirty(true);
   }
 
@@ -445,65 +448,70 @@ export default function GenerateLeadsForm() {
   }
 
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-      <h2 className="text-sm font-medium text-zinc-300">Query Generation</h2>
-      <p className="mt-1 text-xs text-zinc-500">
-        Build source-specific persona query sets before scraping. Edit everything before queueing jobs.
-      </p>
+    <section className="rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.88)] p-5 shadow-[0_24px_90px_rgba(3,8,20,0.22)] sm:p-6">
+      <div className="flex flex-col gap-3 border-b border-white/10 pb-5 lg:flex-row lg:items-end lg:justify-between">
+        <div className="max-w-2xl">
+          <p className="text-xs font-semibold uppercase tracking-[0.26em] text-[var(--accent)]">
+            Lead generation
+          </p>
+          <h2 className="mt-2 text-xl font-semibold text-white sm:text-2xl">
+            Build and edit your query plan.
+          </h2>
+          <p className="mt-2 text-sm text-white/65">
+            Define product and region, then quickly review personas and queries.
+          </p>
+        </div>
+      </div>
 
       <form onSubmit={onGenerate} className="mt-4 flex flex-col gap-3">
         <div className="grid gap-3 lg:grid-cols-4 lg:items-start">
-          <label className="text-xs text-zinc-400">
-            Product name
-            <p className="mt-1 text-[11px] text-zinc-500">
-              Enter the exact product name you are trying to sell in bulk.
-            </p>
+          <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
+              Product name
+            </span>
             <input
               type="text"
               value={productName}
               onChange={(e) => setProductName(e.target.value)}
-              className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-600"
+              className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
               placeholder="Enter product name"
             />
           </label>
 
-          <label className="text-xs text-zinc-400">
-            Product category
-            <p className="mt-1 text-[11px] text-zinc-500">
-              Enter the product category or buying class used by B2B purchasers.
-            </p>
+          <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
+              Product category
+            </span>
             <input
               type="text"
               value={productCategory}
               onChange={(e) => setProductCategory(e.target.value)}
-              className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-600"
+              className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
               placeholder="Enter product category"
             />
           </label>
 
-          <label className="text-xs text-zinc-400">
-            Region
-            <p className="mt-1 text-[11px] text-zinc-500">
-              Enter the target geography where leads should be discovered.
-            </p>
+          <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
+              Region
+            </span>
             <input
               type="text"
               value={region}
               onChange={(e) => setRegion(e.target.value)}
-              className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-600"
+              className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
               placeholder="Enter target region"
             />
           </label>
 
-          <label className="text-xs text-zinc-400">
-            Search intensity
-            <p className="mt-1 text-[11px] text-zinc-500">
-              Extended generates more targeted queries and runs scraping longer.
-            </p>
+          <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
+              Search intensity
+            </span>
             <select
               value={generationMode}
               onChange={(e) => setGenerationMode(e.target.value as GenerationMode)}
-              className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-600"
+              className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
             >
               <option value="standard">Standard</option>
               <option value="extended">Extended</option>
@@ -519,19 +527,19 @@ export default function GenerateLeadsForm() {
             productCategory.trim().length === 0 ||
             region.trim().length === 0
           }
-          className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
+          className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-5 py-2.5 text-sm font-semibold text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.24)] disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {loadingGenerate ? "Generating..." : "Generate Queries"}
+          {loadingGenerate ? "Generating search plan..." : "Generate search plan"}
         </button>
       </form>
 
-      {error ? <p className="mt-3 text-xs text-rose-400">{error}</p> : null}
-      {notice ? <p className="mt-3 text-xs text-emerald-400">{notice}</p> : null}
+      {error ? <p className="mt-4 text-xs text-rose-300">{error}</p> : null}
+      {notice ? <p className="mt-4 text-xs text-[var(--accent)]">{notice}</p> : null}
 
       {loadingGenerate || aiStage === "done" ? (
-        <div className="mt-3 rounded border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-300">
-          <p className="text-zinc-100">AI generation progress</p>
-          <div className="mt-2 grid gap-1 text-zinc-400 sm:grid-cols-3">
+        <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/70">
+          <p className="text-white">AI generation progress</p>
+          <div className="mt-2 grid gap-1 text-white/55 sm:grid-cols-3">
             <p className={aiStage === "reasoning" ? "text-emerald-400" : ""}>
               1. Buyer persona reasoning
             </p>
@@ -543,31 +551,18 @@ export default function GenerateLeadsForm() {
             </p>
           </div>
 
-          {personaPreview.length > 0 ? (
-            <div className="mt-3 rounded border border-zinc-800 bg-zinc-900/50 p-2">
-              <p className="text-zinc-200">Personas identified</p>
-              <ul className="mt-1 space-y-1 text-zinc-400">
-                {personaPreview.map((persona) => (
-                  <li key={persona.id}>
-                    <span className="text-zinc-200">{persona.name}</span>
-                    <span className="mx-1 text-zinc-600">-</span>
-                    {persona.businessType}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+          {personaPreview.length > 0 ? <p className="mt-2 text-white/55">{personaPreview.length} personas identified.</p> : null}
         </div>
       ) : null}
 
       {querySet ? (
         <div className="mt-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-300">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.7)] px-4 py-3 text-xs text-white/70">
             <div>
-              <span className="text-zinc-100">{querySet.product}</span>
-              <span className="mx-2 text-zinc-600">|</span>
+              <span className="text-white">{querySet.product}</span>
+              <span className="mx-2 text-white/30">|</span>
               <span>{querySet.region}</span>
-              <span className="mx-2 text-zinc-600">|</span>
+              <span className="mx-2 text-white/30">|</span>
               <span className="capitalize">{querySet.status}</span>
               {dirty ? <span className="ml-2 text-amber-400">unsaved changes</span> : null}
             </div>
@@ -576,7 +571,7 @@ export default function GenerateLeadsForm() {
                 type="button"
                 onClick={() => void saveDraft()}
                 disabled={saving || !dirty}
-                className="rounded-md bg-zinc-700 px-3 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
+                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-white/80 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {saving ? "Saving..." : "Save edits"}
               </button>
@@ -584,7 +579,7 @@ export default function GenerateLeadsForm() {
                 type="button"
                 onClick={() => void onRegenerate()}
                 disabled={regenerating}
-                className="rounded-md bg-zinc-700 px-3 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
+                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-white/80 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {regenerating ? "Regenerating..." : "Regenerate"}
               </button>
@@ -592,7 +587,7 @@ export default function GenerateLeadsForm() {
                 type="button"
                 onClick={() => void onStartScraping()}
                 disabled={starting}
-                className="rounded-md bg-emerald-600 px-3 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
+                className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-3 py-1.5 font-medium text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {starting ? "Queueing..." : "Start Scraping"}
               </button>
@@ -601,12 +596,15 @@ export default function GenerateLeadsForm() {
 
           <div className="space-y-3">
             {draftPersonas.map((persona) => (
-              <article
-                key={persona.id}
-                className="rounded border border-zinc-800 bg-zinc-950/50 p-3 text-xs text-zinc-300"
-              >
+              <article key={persona.id} className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.72)] p-4 text-xs text-white/70">
+                {(() => {
+                  const isExpanded = expandedPersonaIds.includes(persona.id);
+                  const queryCount = flattenQueries(persona.queries).length;
+                  const enabledQueryCount = flattenQueries(persona.queries).filter((query) => query.enabled).length;
+                  return (
+                    <>
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <label className="flex items-center gap-2 text-zinc-100">
+                  <label className="flex items-center gap-2 text-white">
                     <input
                       type="checkbox"
                       checked={persona.enabled}
@@ -619,13 +617,33 @@ export default function GenerateLeadsForm() {
                     />
                     Enabled
                   </label>
-                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300">
-                    {persona.source === "user_defined" ? "manual" : "ai"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-white/70">
+                      {persona.source === "user_defined" ? "manual" : "ai"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => togglePersonaExpanded(persona.id)}
+                      className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] text-white/75 hover:bg-white/8"
+                    >
+                      {isExpanded ? "Hide" : "Edit"}
+                    </button>
+                  </div>
                 </div>
 
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-white/60">
+                  <span className="font-semibold text-white/90">{persona.name}</span>
+                  <span className="text-white/35">-</span>
+                  <span>{persona.businessType}</span>
+                  <span className="text-white/35">-</span>
+                  <span>{enabledQueryCount}/{queryCount} queries enabled</span>
+                </div>
+
+                {isExpanded ? (
+                  <>
+
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                  <label className="text-zinc-400">
+                  <label className="text-white/60">
                     Persona name
                     <input
                       value={persona.name}
@@ -635,10 +653,10 @@ export default function GenerateLeadsForm() {
                           name: e.target.value,
                         }))
                       }
-                      className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-2 py-1.5 text-white"
                     />
                   </label>
-                  <label className="text-zinc-400">
+                  <label className="text-white/60">
                     Business type
                     <input
                       value={persona.businessType}
@@ -648,14 +666,14 @@ export default function GenerateLeadsForm() {
                           businessType: e.target.value,
                         }))
                       }
-                      className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-2 py-1.5 text-white"
                     />
                   </label>
                 </div>
 
-                <label className="mt-2 block text-zinc-400">
+                <label className="mt-2 block text-white/60">
                   Reasoning
-                  <input
+                  <textarea
                     value={persona.reasoning}
                     onChange={(e) =>
                       updatePersona(persona.id, (current) => ({
@@ -663,20 +681,20 @@ export default function GenerateLeadsForm() {
                         reasoning: e.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                    className="mt-1 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-2 py-1.5 text-white"
+                    rows={2}
                   />
                 </label>
 
                 <div className="mt-3 grid gap-3 lg:grid-cols-3">
                   {SOURCE_ORDER.map((sourceType) => (
-                    <div key={`${persona.id}-${sourceType}`} className="rounded border border-zinc-800 bg-zinc-950/80 p-2">
-                      <p className="text-zinc-200">{SOURCE_LABELS[sourceType]}</p>
-                      <p className="text-[11px] text-zinc-500">{SOURCE_HINTS[sourceType]}</p>
+                    <div key={`${persona.id}-${sourceType}`} className="rounded-2xl border border-white/10 bg-white/5 p-3">
+                      <p className="text-white/85">{SOURCE_LABELS[sourceType]}</p>
                       <div className="mt-2 space-y-2">
                         {persona.queries[sourceType].map((query) => {
                           const badge = qualityBadge(query);
                           return (
-                            <div key={query.id} className="rounded border border-zinc-800 bg-zinc-900/80 p-2">
+                            <div key={query.id} className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.72)] p-2">
                               <div className="flex items-center gap-2">
                                 <input
                                   type="checkbox"
@@ -696,12 +714,12 @@ export default function GenerateLeadsForm() {
                                       text: e.target.value,
                                     }))
                                   }
-                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100"
+                                  className="w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-2 py-1 text-white"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => removeQuery(persona.id, sourceType, query.id)}
-                                  className="rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:bg-zinc-800"
+                                  className="rounded-full border border-white/10 px-2 py-1 text-white/70 hover:bg-white/8"
                                 >
                                   Delete
                                 </button>
@@ -723,7 +741,7 @@ export default function GenerateLeadsForm() {
                         <button
                           type="button"
                           onClick={() => addQuery(persona.id, sourceType)}
-                          className="w-full rounded border border-dashed border-zinc-700 px-2 py-1 text-zinc-300 hover:bg-zinc-800"
+                          className="w-full rounded-full border border-dashed border-white/20 px-2 py-1 text-white/75 hover:bg-white/6"
                         >
                           + Add query
                         </button>
@@ -731,6 +749,11 @@ export default function GenerateLeadsForm() {
                     </div>
                   ))}
                 </div>
+                  </>
+                ) : null}
+                    </>
+                  );
+                })()}
               </article>
             ))}
           </div>
@@ -738,12 +761,12 @@ export default function GenerateLeadsForm() {
           <button
             type="button"
             onClick={addManualPersona}
-            className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-xs text-white/80 hover:bg-white/8"
           >
             + Add Persona Manually
           </button>
 
-          <footer className="sticky bottom-3 rounded border border-zinc-700 bg-zinc-950/95 px-3 py-2 text-xs text-zinc-200">
+          <footer className="rounded-2xl border border-[rgba(245,184,0,0.2)] bg-[rgba(245,184,0,0.08)] px-4 py-3 text-xs text-white/75">
             {summary.enabledPersonas} personas enabled · {summary.totalQueries} total queries · ~
             {summary.estimatedCompanies} companies · ~{summary.estimatedTier2Calls} Tier 2 calls · ~
             {summary.estimatedOpenRouterTokens.toLocaleString()} tokens

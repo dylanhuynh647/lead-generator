@@ -16,6 +16,7 @@ import { EmailMessageRecord } from '../entities/email-message-record.entity';
 import { IcpConfig } from '../entities/icp-config.entity';
 import { CompanyFitRecord } from '../entities/company-fit-record.entity';
 import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
+import { ApolloCompany } from '../entities/apollo-company.entity';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
           IcpConfig,
           CompanyFitRecord,
           CompanyFitRunLog,
+          ApolloCompany,
         ],
         synchronize: config.get('NODE_ENV') !== 'production',
         logging: config.get('NODE_ENV') === 'development' ? ['error', 'warn'] : false,

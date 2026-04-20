@@ -20,6 +20,10 @@ export type EnrichmentInput = {
   companyName: string;
   descriptionSnippet?: string;
   location?: string;
+  industry?: string;
+  contactUrl?: string;
+  emails?: string[];
+  employeeCount?: number;
 };
 
 export type TargetingSuggestion = {
@@ -1509,16 +1513,16 @@ Rules:
   private resolveQueryGenerationConfig(mode: QueryGenerationMode = 'standard'): QueryGenerationConfig {
     if (mode === 'extended') {
       return {
-        googleMapsCount: 5,
-        openWebCount: 4,
-        directoriesCount: 3,
+        googleMapsCount: 3,
+        openWebCount: 2,
+        directoriesCount: 2,
       };
     }
 
     return {
-      googleMapsCount: 3,
-      openWebCount: 2,
-      directoriesCount: 2,
+      googleMapsCount: 2,
+      openWebCount: 1,
+      directoriesCount: 1,
     };
   }
 
@@ -1833,11 +1837,26 @@ Return JSON:
     const companyName = this.truncateText(raw.companyName, 160) || 'Unknown company';
     const descriptionSnippet = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars);
     const location = this.truncateText(raw.location, 120);
+    const industry = this.truncateText(raw.industry, 120);
+    const contactUrl = this.truncateText(raw.contactUrl, 220);
+    const employeeCount = Number.isFinite(raw.employeeCount)
+      ? Math.max(1, Math.trunc(Number(raw.employeeCount)))
+      : undefined;
+    const emails = this.normalize(
+      (Array.isArray(raw.emails) ? raw.emails : [])
+        .map((value) => String(value).trim().toLowerCase())
+        .filter((value) => /.+@.+\..+/.test(value)),
+      8,
+    );
 
     return {
       companyName,
       descriptionSnippet: descriptionSnippet || undefined,
       location: location || undefined,
+      industry: industry || undefined,
+      contactUrl: contactUrl || undefined,
+      emails,
+      employeeCount,
     };
   }
 
@@ -1845,6 +1864,10 @@ Return JSON:
     return [
       raw.companyName.trim().toLowerCase(),
       (raw.location ?? '').trim().toLowerCase(),
+      (raw.industry ?? '').trim().toLowerCase(),
+      (raw.contactUrl ?? '').trim().toLowerCase(),
+      String(raw.employeeCount ?? ''),
+      (raw.emails ?? []).join(',').trim().toLowerCase(),
       (raw.descriptionSnippet ?? '').trim().toLowerCase(),
     ].join('||');
   }
@@ -1877,7 +1900,15 @@ Return JSON:
       .map((raw, index) => {
         const context = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars) || 'none';
         const location = this.truncateText(raw.location, 120) || 'unknown';
-        return `${index + 1}. companyName=${raw.companyName}\n   location=${location}\n   context=${context}`;
+        const industry = this.truncateText(raw.industry, 120) || 'unknown';
+        const contacts = this.normalize((raw.emails ?? []).map((v) => String(v)), 6);
+        const contactUrl = this.truncateText(raw.contactUrl, 220) || 'none';
+        const salesContactSignals = contacts.filter((email) =>
+          /^(sales|partnerships?|bizdev|business|bd|wholesale|distribution|procurement|purchasing|orders?|commercial|hello|info)@/i.test(
+            email,
+          ),
+        ).length;
+        return `${index + 1}. companyName=${raw.companyName}\n   location=${location}\n   industry=${industry}\n   employeeCount=${raw.employeeCount ?? 'unknown'}\n   contactUrl=${contactUrl}\n   businessEmails=${contacts.join(', ') || 'none'}\n   salesContactSignals=${salesContactSignals}\n   context=${context}`;
       })
       .join('\n');
   }
@@ -1975,6 +2006,13 @@ Return JSON:
   4) Operational fit
   5) Strategic value
 
+  Evidence you must explicitly use when present:
+  - Company size evidence (employeeCount and size cues in context)
+  - Pricing alignment (premium/value/enterprise cues vs product positioning)
+  - Industry + keyword overlap with product profile
+  - What the company is known for / appears to sell
+  - Contactability signals (contact page, sales or business emails)
+
   Then derive:
   - overall fit tier: Strong / Moderate / Weak / Disqualify
   - top 2 reasons to pursue
@@ -1994,6 +2032,8 @@ Return JSON:
   - If data is too thin for a dimension, mark it as insufficient data in reasoning and include "insufficient_data" in poorFitSignals.
   - Do not default to Moderate as a hedge.
   - Penalize product-family mismatch (e.g., formal/workwear-oriented account for a casual hoodie profile).
+  - Penalize weak contactability (no contact page and no business/sales emails) as an execution risk.
+  - Disqualify seller-only storefronts (shop-now/cart/consumer D2C patterns) unless there is explicit buyer-side channel evidence (dealer, distributor, reseller, procurement, private-label, wholesale account).
 
   Product profile:
   ${profileBlock}

@@ -94,6 +94,9 @@ export class EnrichProcessor extends WorkerHost {
         companyName: lead.companyName,
         descriptionSnippet: lead.summary ?? undefined,
         location: lead.location ?? undefined,
+        industry: lead.industry ?? undefined,
+        contactUrl: lead.contactUrl ?? undefined,
+        emails: lead.emails ?? [],
       })),
       profile,
     );

@@ -1,200 +1,138 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { chromium, type Browser } from 'playwright';
 import { LeadSourceType } from '../entities/enums';
-import { ScraperService } from './scraper.service';
+import { ApolloCsvLookupService } from './apollo-csv-lookup.service';
 import { WebsiteAdapter, type WebsiteLeadPayload } from './website.adapter';
-
-const CRUNCHBASE_ORG = 'https://www.crunchbase.com/organization/';
 
 @Injectable()
 export class DirectoryAdapter {
   private readonly logger = new Logger(DirectoryAdapter.name);
 
   constructor(
-    private readonly scraper: ScraperService,
+    private readonly apolloLookup: ApolloCsvLookupService,
     private readonly config: ConfigService,
     private readonly website: WebsiteAdapter,
   ) {}
 
-  private navTimeout(): number {
-    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 60_000);
+  private maxMatches(): number {
+    return Math.max(1, Math.min(250, Number(this.config.get('SCRAPER_APOLLO_MAX_MATCHES') ?? 50)));
+  }
+
+  private maxWebsiteCrawls(): number {
+    return Math.max(0, Math.min(50, Number(this.config.get('SCRAPER_APOLLO_CRAWL_LIMIT') ?? 10)));
   }
 
   private crawlTimeoutMs(): number {
-    return Number(this.config.get('SCRAPER_DIRECTORY_CRAWL_TIMEOUT_MS') ?? 12_000);
+    return Number(this.config.get('SCRAPER_APOLLO_CRAWL_TIMEOUT_MS') ?? 10_000);
   }
 
-  /**
-   * @param query Full profile URL, or Crunchbase org slug (e.g. `acme-corp`), or path `organization/acme-corp`.
-   */
-  async profileToLead(query: string): Promise<WebsiteLeadPayload | null> {
-    const profileUrl = this.resolveProfileUrl(query.trim());
-    if (!profileUrl) {
-      this.logger.warn(`Could not resolve directory profile from query: ${query}`);
-      return null;
+  async searchToLeads(query: string): Promise<WebsiteLeadPayload[]> {
+    const q = query.trim();
+    if (!q) return [];
+
+    const matches = await this.apolloLookup.lookup(q, this.maxMatches());
+    if (matches.length === 0) {
+      this.logger.log(`Apollo lookup returned 0 matches for query: ${q}`);
+      return [];
     }
 
-    const compliance = await this.scraper.isWebsiteCrawlAllowed(profileUrl);
-    if (!compliance.allowed) {
-      this.logger.warn(`Policy check blocked directory profile (${compliance.reason}): ${profileUrl}`);
-      return null;
-    }
+    const leads: WebsiteLeadPayload[] = [];
+    let crawlsUsed = 0;
+    const crawlLimit = this.maxWebsiteCrawls();
 
-    let browser: Browser | undefined;
-    const ua = this.scraper.getUserAgent();
-
-    try {
-      browser = await chromium.launch({
-        headless: true,
-        args: ['--disable-dev-shm-usage', '--no-sandbox', '--disable-gpu'],
-      });
-      const ctx = await browser.newContext({
-        userAgent: ua,
-        locale: 'en-US',
-      });
-      let meta: {
-        companyName: string;
-        initialSummary: string;
-        industry: string;
-        location: string;
-        website: string | null;
-      };
-      try {
-      const page = await ctx.newPage();
-      page.setDefaultTimeout(this.navTimeout());
-
-      await this.scraper.perDomainDelay();
-      await page.goto(profileUrl, { waitUntil: 'domcontentloaded', timeout: this.navTimeout() });
-      await sleep(2500);
-
-      meta = await page.evaluate(() => {
-        const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim();
-        const ogDesc =
-          document.querySelector('meta[property="og:description"]')?.getAttribute('content')?.trim() || '';
-        const h1 = document.querySelector('h1')?.textContent?.trim();
-
-        const cbLink = (s: string) => /crunchbase\.com|linkedin\.com|facebook\.com|twitter\.com|x\.com/i.test(s);
-
-        let website: string | null = null;
-        for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')) {
-          const h = a.href;
-          if (!h || cbLink(h)) continue;
-          const text = (a.textContent || '').toLowerCase();
-          const aria = (a.getAttribute('aria-label') || '').toLowerCase();
-          if (
-            text.includes('website') ||
-            aria.includes('website') ||
-            a.closest('[data-field="website"]') ||
-            a.getAttribute('data-control-name') === 'website'
-          ) {
-            website = h;
-            break;
-          }
-        }
-        if (!website) {
-          for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')) {
-            const h = a.href;
-            if (h && !cbLink(h)) {
-              try {
-                const u = new URL(h);
-                if (u.protocol === 'http:' || u.protocol === 'https:') {
-                  website = h;
-                  break;
-                }
-              } catch {
-                /* skip */
-              }
-            }
-          }
-        }
-
-        const industry =
-          document.querySelector('[class*="identifier"]')?.textContent?.trim() ||
-          document.querySelector('[data-field="categories"]')?.textContent?.trim() ||
-          '';
-
-        const location =
-          document.querySelector('[data-field="location_identifiers"]')?.textContent?.trim() ||
-          '';
-
-        return {
-          companyName: h1 || ogTitle || '',
-          initialSummary: ogDesc,
-          industry,
-          location,
-          website,
-        };
-      });
-      } finally {
-        await ctx.close().catch(() => undefined);
+    for (const match of matches) {
+      const fallback = this.buildFallbackLead(match, q);
+      const website = match.website;
+      if (!website || crawlsUsed >= crawlLimit) {
+        leads.push(fallback);
+        continue;
       }
 
-      if (!meta.website) {
-        this.logger.warn(`No external website found on directory profile: ${profileUrl}`);
-        return null;
-      }
-
-      const companyName = meta.companyName || 'Company';
-      const siteLead = await withTimeout(
-        this.website.crawlFromSeed(meta.website, {
+      crawlsUsed += 1;
+      const crawled = await withTimeout(
+        this.website.crawlFromSeed(website, {
           sourceType: LeadSourceType.DIRECTORY,
-          sourceUrl: profileUrl,
-          searchQuery: query,
-          companyNameHint: companyName,
-          locationHint: meta.location || undefined,
-          industryHint: meta.industry || undefined,
+          sourceUrl: fallback.sourceUrl,
+          searchQuery: q,
+          companyNameHint: match.companyName,
+          locationHint: match.location,
+          industryHint: match.industry,
+          employeeCountHint: match.employeeCount,
         }),
         this.crawlTimeoutMs(),
       ).catch(() => null);
 
-      if (!siteLead) {
-        return {
-          companyName,
-          domain: null,
-          emails: [],
-          consentBasisUrl: profileUrl,
-          sourceUrl: profileUrl,
-          searchQuery: query,
-          initialSummary: meta.initialSummary || `Directory profile captured for query: ${query}`,
-          location: meta.location || undefined,
-          industry: meta.industry || undefined,
-          sourceType: LeadSourceType.DIRECTORY,
-        };
+      if (!crawled) {
+        leads.push(fallback);
+        continue;
       }
 
-      if (meta.initialSummary && !siteLead.initialSummary) {
-        siteLead.initialSummary = meta.initialSummary;
+      if (!crawled.initialSummary) {
+        crawled.initialSummary = fallback.initialSummary;
       }
-
-      return siteLead;
-    } finally {
-      await browser?.close();
+      if (!crawled.employeeCount && match.employeeCount) {
+        crawled.employeeCount = match.employeeCount;
+      }
+      leads.push(crawled);
     }
+
+    this.logger.log(
+      `Apollo lookup for "${q}": matches=${matches.length}, websiteCrawls=${Math.min(crawlsUsed, crawlLimit)}, leads=${leads.length}`,
+    );
+
+    const seen = new Set<string>();
+    const deduped: WebsiteLeadPayload[] = [];
+    for (const lead of leads) {
+      const key = `${(lead.domain ?? '').toLowerCase()}|${lead.companyName.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(lead);
+    }
+
+    return deduped;
   }
 
-  private resolveProfileUrl(query: string): string | null {
-    if (!query) return null;
-    if (/^https?:\/\//i.test(query)) {
-      try {
-        return new URL(query).href;
-      } catch {
-        return null;
-      }
-    }
-    if (query.startsWith('organization/')) {
-      return `https://www.crunchbase.com/${query.replace(/^\//, '')}`;
-    }
-    const slug = query.replace(/^\/+/, '').replace(/\/+$/, '');
-    if (/^[a-z0-9-]+$/i.test(slug)) {
-      return `${CRUNCHBASE_ORG}${slug}`;
-    }
-    return null;
+  async profileToLead(query: string): Promise<WebsiteLeadPayload | null> {
+    const leads = await this.searchToLeads(query);
+    return leads[0] ?? null;
   }
-}
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+  private buildFallbackLead(
+    match: {
+      id: string;
+      companyName: string;
+      domain: string | null;
+      website: string | null;
+      employeeCount?: number;
+      industry?: string;
+      location?: string;
+      sourceFile: string;
+    },
+    query: string,
+  ): WebsiteLeadPayload {
+    const sourceUrl = match.website ?? `https://apollo.local/company/${match.id}`;
+    const summaryBits = [
+      `Apollo CSV match for query: ${query}`,
+      match.industry ? `Industry: ${match.industry}` : null,
+      match.location ? `Location: ${match.location}` : null,
+      match.employeeCount ? `Employees: ${match.employeeCount}` : null,
+      `Source file: ${match.sourceFile}`,
+    ].filter((part): part is string => !!part);
+
+    return {
+      companyName: match.companyName,
+      domain: match.domain,
+      emails: [],
+      employeeCount: match.employeeCount,
+      consentBasisUrl: sourceUrl,
+      sourceUrl,
+      searchQuery: query,
+      initialSummary: summaryBits.join(' | '),
+      location: match.location,
+      industry: match.industry,
+      sourceType: LeadSourceType.DIRECTORY,
+    };
+  }
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

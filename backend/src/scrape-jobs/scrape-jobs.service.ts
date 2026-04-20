@@ -9,7 +9,6 @@ import { ScrapeJob } from '../entities/scrape-job.entity';
 import { LeadSourceType, ScrapeJobStatus } from '../entities/enums';
 import { CreateScrapeJobDto } from './dto/create-scrape-job.dto';
 import { QUEUE_SCRAPE } from '../queues/queue.constants';
-import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
 export class ScrapeJobsService {
@@ -20,25 +19,22 @@ export class ScrapeJobsService {
     private readonly agentRuns: Repository<AgentRunLog>,
     @InjectQueue(QUEUE_SCRAPE)
     private readonly scrapeQueue: Queue,
-    private readonly settings: SettingsService,
     private readonly config: ConfigService,
   ) {}
 
   async create(dto: CreateScrapeJobDto): Promise<ScrapeJob> {
     if (dto.sourceType === LeadSourceType.GOOGLE_MAPS) {
-      const mapsAllowed = String(this.config.get('SCRAPER_ALLOW_GOOGLE_MAPS_AUTOMATION') ?? 'true') === 'true';
-      if (!mapsAllowed) {
+      const searchEnabled = String(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true') !== 'false';
+      const legacyMapsToggle = String(this.config.get('SCRAPER_ALLOW_GOOGLE_MAPS_AUTOMATION') ?? 'true') !== 'false';
+      const apifyToken = (this.config.get<string>('APIFY_TOKEN') ?? '').trim();
+      if (!searchEnabled || !legacyMapsToggle) {
         throw new BadRequestException(
-          'Google Maps automation is disabled by environment policy. Set SCRAPER_ALLOW_GOOGLE_MAPS_AUTOMATION=true to enable it.',
+          'Apify Google search source is disabled by environment policy. Set SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED=true to enable it.',
         );
       }
-    }
-
-    if (dto.sourceType === LeadSourceType.DIRECTORY) {
-      const s = await this.settings.get();
-      if (!s.directoryTosAcceptedAt) {
+      if (!apifyToken) {
         throw new BadRequestException(
-          'Directory source requires ToS acknowledgement. POST /settings/directory-tos first.',
+          'Google maps source requires APIFY_TOKEN for apify/google-search-scraper.',
         );
       }
     }

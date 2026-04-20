@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Persona } from '../entities/persona.entity';
@@ -34,7 +35,90 @@ export class ProductProfileService {
     private readonly queries: Repository<Query>,
     private readonly ai: AiService,
     private readonly scrapeJobs: ScrapeJobsService,
+    private readonly config: ConfigService,
   ) {}
+
+  private targetCompaniesPerProduct(): number {
+    const raw = Number(this.config.get('SCRAPER_TARGET_COMPANIES_PER_PRODUCT') ?? 20);
+    if (!Number.isFinite(raw)) return 20;
+    return Math.max(1, Math.min(500, Math.trunc(raw)));
+  }
+
+  private estimatedCompaniesPerQuery(): number {
+    const raw = Number(this.config.get('SCRAPER_EST_COMPANIES_PER_QUERY') ?? 5);
+    if (!Number.isFinite(raw)) return 5;
+    return Math.max(1, Math.min(100, Math.trunc(raw)));
+  }
+
+  private maxQueriesPerPersonaForRun(): number {
+    const raw = Number(this.config.get('SCRAPER_MAX_QUERIES_PER_PERSONA') ?? 2);
+    if (!Number.isFinite(raw)) return 2;
+    return Math.max(1, Math.min(20, Math.trunc(raw)));
+  }
+
+  private selectRunnableQueriesForProduct(
+    personas: Persona[],
+    queries: Query[],
+  ): { selected: Query[]; budgetedMaxQueries: number } {
+    const enabledPersonaIds = new Set(personas.filter((persona) => persona.enabled).map((persona) => persona.id));
+    const runnable = queries.filter(
+      (query) => query.enabled && enabledPersonaIds.has(query.personaId) && !query.scrapeJobId,
+    );
+    if (!runnable.length) {
+      return { selected: [], budgetedMaxQueries: 0 };
+    }
+
+    const targetCompanies = this.targetCompaniesPerProduct();
+    const estPerQuery = this.estimatedCompaniesPerQuery();
+    const perPersonaCap = this.maxQueriesPerPersonaForRun();
+    const budgetedMaxQueries = Math.max(1, Math.ceil(targetCompanies / estPerQuery));
+
+    const byPersona = new Map<string, Query[]>();
+    for (const query of runnable) {
+      const list = byPersona.get(query.personaId) ?? [];
+      list.push(query);
+      byPersona.set(query.personaId, list);
+    }
+    for (const list of byPersona.values()) {
+      list.sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+    }
+
+    const personaOrder = personas
+      .filter((persona) => persona.enabled)
+      .map((persona) => persona.id)
+      .filter((id) => byPersona.has(id));
+
+    const selected: Query[] = [];
+    const selectedIds = new Set<string>();
+    let round = 0;
+    while (selected.length < budgetedMaxQueries) {
+      let progressed = false;
+      for (const personaId of personaOrder) {
+        const list = byPersona.get(personaId) ?? [];
+        if (round >= perPersonaCap || round >= list.length) continue;
+        const query = list[round];
+        if (!query || selectedIds.has(query.id)) continue;
+        selected.push(query);
+        selectedIds.add(query.id);
+        progressed = true;
+        if (selected.length >= budgetedMaxQueries) break;
+      }
+      if (!progressed) break;
+      round += 1;
+    }
+
+    if (!selected.length) {
+      return {
+        selected: runnable.slice(0, budgetedMaxQueries),
+        budgetedMaxQueries,
+      };
+    }
+
+    return { selected, budgetedMaxQueries };
+  }
 
   private mapQuerySourceType(sourceType: QuerySourceType): LeadSourceType {
     switch (sourceType) {
@@ -320,9 +404,13 @@ export class ProductProfileService {
 
     const enabledPersonaIds = new Set(personas.filter((persona) => persona.enabled).map((persona) => persona.id));
     const enabledQueries = queries.filter((query) => query.enabled && enabledPersonaIds.has(query.personaId));
-    const estCompanies = enabledQueries.length * 10;
+    const projected = this.selectRunnableQueriesForProduct(personas, queries);
+    const estCompanies = Math.min(
+      this.targetCompaniesPerProduct(),
+      projected.selected.length * this.estimatedCompaniesPerQuery(),
+    );
     const estTier2Calls = Math.round(estCompanies * tier2EscalationRate);
-    const estOpenRouterTokens = enabledQueries.length * 400 + estTier2Calls * 100;
+    const estOpenRouterTokens = projected.selected.length * 400 + estTier2Calls * 100;
 
     return {
       id: querySet.id,
@@ -339,6 +427,8 @@ export class ProductProfileService {
       summary: {
         enabledPersonas: enabledPersonaIds.size,
         enabledQueries: enabledQueries.length,
+        projectedQueriesToRun: projected.selected.length,
+        targetCompaniesPerProduct: this.targetCompaniesPerProduct(),
         totalQueries: queries.length,
         estimatedCompanies: estCompanies,
         estimatedTier2Calls: estTier2Calls,
@@ -730,10 +820,8 @@ export class ProductProfileService {
       this.queries.find({ where: { querySetId: id }, order: { sortOrder: 'ASC' } }),
     ]);
 
-    const enabledPersonaIds = new Set(personas.filter((persona) => persona.enabled).map((persona) => persona.id));
-    const runnableQueries = queries.filter(
-      (query) => query.enabled && enabledPersonaIds.has(query.personaId) && !query.scrapeJobId,
-    );
+    const selection = this.selectRunnableQueriesForProduct(personas, queries);
+    const runnableQueries = selection.selected;
 
     if (!runnableQueries.length) {
       throw new BadRequestException('No enabled queries are available to start scraping');
@@ -777,6 +865,13 @@ export class ProductProfileService {
       querySet: await this.toQuerySetResponse(saved),
       jobs,
       failures,
+      runPlan: {
+        targetCompaniesPerProduct: this.targetCompaniesPerProduct(),
+        estimatedCompaniesPerQuery: this.estimatedCompaniesPerQuery(),
+        maxQueriesPerPersona: this.maxQueriesPerPersonaForRun(),
+        plannedQueries: runnableQueries.length,
+        budgetedMaxQueries: selection.budgetedMaxQueries,
+      },
     };
   }
 

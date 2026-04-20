@@ -26,6 +26,56 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Company Search Pipeline
+
+The backend search flow is provider-based and uses four layers:
+
+1. Apify `apify/google-search-scraper` discovery for the maps source queries.
+2. Apollo CSV ingestion into a structured Postgres table (`apollo_companies`) for fast local lookup.
+3. Search engine domain discovery (DuckDuckGo by default), switchable to Google via Apify by config.
+4. OpenRouter-backed AI fit verification with cache, per-job budget, and request rate limits.
+
+Query-set execution is product-budgeted: the runner plans a limited query subset per run so lead volume targets are applied per product (not multiplied by every persona).
+
+### Apollo CSV folders
+
+Drop raw Apollo exports into:
+
+- `backend/data/apollo_csv/inbox`
+
+Processed and failed files are moved to:
+
+- `backend/data/apollo_csv/processed`
+- `backend/data/apollo_csv/failed`
+
+Import manually with:
+
+```bash
+npm run apollo:ingest
+```
+
+The scraper also auto-syncs the inbox on startup and periodically during lookup.
+
+### Key environment variables
+
+- `SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED` (default: `true`)
+- `APIFY_TOKEN`
+- `SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID` (default: `apify/google-search-scraper`)
+- `SCRAPER_APIFY_GOOGLE_SEARCH_RATE_PER_MIN` (default: `45`)
+- `SCRAPER_APIFY_GOOGLE_SEARCH_MIN_INTERVAL_MS` (default: `750`)
+- `SCRAPER_TARGET_COMPANIES_PER_PRODUCT` (default: `20`)
+- `SCRAPER_EST_COMPANIES_PER_QUERY` (default: `5`)
+- `SCRAPER_MAX_QUERIES_PER_PERSONA` (default: `2`)
+- `SCRAPER_SEARCH_ENGINE_PROVIDER` (`duckduckgo` or `google`)
+- `APIFY_TOKEN` (required when `SCRAPER_SEARCH_ENGINE_PROVIDER=google`)
+- `SCRAPER_AI_FIT_VERIFY_ENABLED` (default: `true`)
+- `SCRAPER_AI_FIT_VERIFY_MAX_PER_JOB` (default: `20`)
+- `SCRAPER_AI_FIT_VERIFY_RATE_PER_MIN` (default: `15`)
+- `SCRAPER_AI_FIT_VERIFY_MIN_INTERVAL_MS` (default: `2000`)
+- `SCRAPER_AI_FIT_VERIFY_CACHE_TTL_MS` (default: `21600000`)
+
+These controls are designed to keep the pipeline safe, bounded, and resistant to accidental API spam.
+
 ## Project setup
 
 ```bash

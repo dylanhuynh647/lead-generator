@@ -1,214 +1,330 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { chromium, type Browser } from 'playwright';
 import { LeadSourceType } from '../entities/enums';
-import { ScraperService } from './scraper.service';
 import { WebsiteAdapter, type WebsiteLeadPayload } from './website.adapter';
+import { SlidingWindowRateLimiter, clampInt } from './rate-limiter.util';
 
-const MAPS_SEARCH_HOST = 'https://www.google.com';
+type CustomSearchItem = {
+  title?: string;
+  url?: string;
+  link?: string;
+  description?: string;
+  snippet?: string;
+  displayedUrl?: string;
+  organicResults?: CustomSearchItem[];
+};
 
 @Injectable()
 export class MapsAdapter {
   private readonly logger = new Logger(MapsAdapter.name);
+  private readonly limiter: SlidingWindowRateLimiter;
+  private readonly enabled: boolean;
 
   constructor(
-    private readonly scraper: ScraperService,
     private readonly config: ConfigService,
     private readonly website: WebsiteAdapter,
-  ) {}
-
-  private maxListings(): number {
-    return Math.max(1, Math.min(25, Number(this.config.get('SCRAPER_MAPS_MAX_RESULTS') ?? 12)));
+  ) {
+    this.enabled = String(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true') !== 'false';
+    const perMinute = clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_RATE_PER_MIN'),
+      45,
+      1,
+      2_000,
+    );
+    const minInterval = clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MIN_INTERVAL_MS'),
+      750,
+      0,
+      60_000,
+    );
+    this.limiter = new SlidingWindowRateLimiter(perMinute, 60_000, minInterval);
   }
 
-  private navTimeout(): number {
-    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 60_000);
+  private maxListings(): number {
+    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_RESULTS'), 20, 1, 60);
+  }
+
+  private maxPages(): number {
+    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES'), 2, 1, 5);
+  }
+
+  private requestTimeoutMs(): number {
+    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_TIMEOUT_MS'), 18_000, 3_000, 90_000);
   }
 
   private perListingCrawlTimeoutMs(): number {
-    return Number(this.config.get('SCRAPER_MAPS_PER_LISTING_TIMEOUT_MS') ?? 12_000);
+    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_TIMEOUT_MS'), 12_000, 2_000, 60_000);
+  }
+
+  private apifyToken(): string {
+    return (this.config.get<string>('APIFY_TOKEN') ?? '').trim();
+  }
+
+  private apifyGoogleSearchActorId(): string {
+    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ?? 'apify/google-search-scraper').trim();
+  }
+
+  private querySuffix(): string {
+    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_QUERY_SUFFIX') ?? 'company website').trim();
+  }
+
+  private searchPageSize(): number {
+    return Math.max(1, Math.min(10, this.maxListings()));
+  }
+
+  private isBlockedHost(host: string): boolean {
+    return [
+      'google.',
+      'gstatic.com',
+      'youtube.com',
+      'facebook.com',
+      'instagram.com',
+      'linkedin.com',
+      'x.com',
+      'twitter.com',
+      'duckduckgo.com',
+      'bing.com',
+      'yahoo.com',
+      'wikipedia.org',
+      'reddit.com',
+      'quora.com',
+    ].some((domain) => host.includes(domain));
+  }
+
+  private extractHost(url: string): string | null {
+    try {
+      return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      return null;
+    }
+  }
+
+  private toDisplayName(item: CustomSearchItem, fallbackUrl: string): string {
+    const fromTitle = (item.title ?? '')
+      .replace(/\s*[\-|\u2013|\u2014|\|]\s*google\s*(maps|search|results)?/i, '')
+      .replace(/\s*[\-|\u2013|\u2014|\|].*$/i, '')
+      .trim();
+    if (fromTitle) return fromTitle;
+
+    const host = this.extractHost(fallbackUrl);
+    if (!host) return 'Unknown business';
+    const stem = host.replace(/\.[a-z]{2,}$/i, '');
+    return stem.replace(/[.-]+/g, ' ').trim() || 'Unknown business';
+  }
+
+  private resolveCandidateWebsite(item: CustomSearchItem): string | null {
+    const candidates = [item.url, item.link].filter((value): value is string => !!value && value.trim().length > 0);
+
+    for (const raw of candidates) {
+      const url = raw.trim();
+      const host = this.extractHost(url);
+      if (!host || this.isBlockedHost(host)) continue;
+      return url;
+    }
+
+    return null;
+  }
+
+  private fallbackSourceUrl(item: CustomSearchItem): string | null {
+    const raw = (item.url ?? item.link ?? '').trim();
+    if (!raw) return null;
+    try {
+      return new URL(raw).href;
+    } catch {
+      return null;
+    }
+  }
+
+  private buildSummary(query: string, item: CustomSearchItem): string {
+    const snippet = (item.description ?? item.snippet ?? '').trim();
+    if (!snippet) {
+      return `Apify Google Search result captured for query: ${query}`;
+    }
+    return `Apify Google Search result captured for query: ${query} | ${snippet.slice(0, 300)}`;
   }
 
   /**
-   * @param query free-text e.g. "wholesale food distributors Toronto"
+   * @param query free-text e.g. "wholesale apparel distributors Toronto"
    */
   async searchToLeads(query: string): Promise<WebsiteLeadPayload[]> {
     const q = query.trim();
     if (!q) return [];
 
-    const searchUrl = `${MAPS_SEARCH_HOST}/maps/search/${encodeURIComponent(q)}`;
-    const compliance = await this.scraper.isWebsiteCrawlAllowed(searchUrl);
-    if (!compliance.allowed) {
-      this.logger.warn(`Policy check blocked Google Maps search (${compliance.reason}) — ${q}`);
+    if (!this.enabled) {
+      this.logger.warn('Apify Google search source is disabled by SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED=false');
       return [];
     }
 
-    let browser: Browser | undefined;
-    const leads: WebsiteLeadPayload[] = [];
-    const ua = this.scraper.getUserAgent();
-    const max = this.maxListings();
-
-    try {
-      browser = await chromium.launch({
-        headless: true,
-        args: ['--disable-dev-shm-usage', '--no-sandbox', '--disable-gpu'],
-      });
-      const ctx = await browser.newContext({
-        userAgent: ua,
-        locale: 'en-US',
-      });
-      try {
-      const page = await ctx.newPage();
-      page.setDefaultTimeout(this.navTimeout());
-
-      await this.scraper.perDomainDelay();
-      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: this.navTimeout() });
-      await sleep(3000);
-
-      for (let scroll = 0; scroll < 4; scroll += 1) {
-        await page.mouse.wheel(0, 900);
-        await sleep(800);
-      }
-
-      const placeHrefs = await page.evaluate(() => {
-        const seen = new Set<string>();
-        const out: string[] = [];
-        document.querySelectorAll('a[href*="/maps/place/"]').forEach((a) => {
-          const href = (a as HTMLAnchorElement).href;
-          if (!href || seen.has(href)) return;
-          seen.add(href);
-          out.push(href);
-        });
-        return out;
-      });
-
-      const uniquePlaces = placeHrefs.slice(0, max);
-      this.logger.log(`Maps search "${q}": ${uniquePlaces.length} place URLs (cap ${max})`);
-
-      for (const placeUrl of uniquePlaces) {
-        await this.scraper.perDomainDelay();
-        if (!(await this.scraper.isUrlAllowedByRobots(placeUrl))) continue;
-
-        try {
-          await page.goto(placeUrl, { waitUntil: 'domcontentloaded', timeout: this.navTimeout() });
-          await sleep(2000);
-
-          const extracted = await page.evaluate(() => {
-            const name =
-              document.querySelector('h1')?.textContent?.trim() ||
-              document.querySelector('[data-attrid="title"]')?.textContent?.trim() ||
-              '';
-
-            const addressBtn = document.querySelector('button[data-item-id="address"]');
-            const location =
-              addressBtn?.getAttribute('aria-label')?.replace(/^Address:\s*/i, '').trim() ||
-              '';
-
-            let website: string | null = null;
-            const candidates = Array.from(
-              document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]'),
-            );
-            const blocked = /google\.|gstatic\.|youtube\.|facebook\.|instagram\.|linkedin\.|twitter\.|x\.com/i;
-            for (const a of candidates) {
-              const h = a.href;
-              const label = (a.getAttribute('aria-label') || a.textContent || '').toLowerCase();
-              if (!h || blocked.test(h)) continue;
-              if (
-                label.includes('website') ||
-                a.getAttribute('data-tooltip')?.toLowerCase().includes('website') ||
-                a.getAttribute('data-item-id') === 'authority'
-              ) {
-                website = h;
-                break;
-              }
-            }
-            if (!website) {
-              for (const a of candidates) {
-                const h = a.href;
-                if (!h || blocked.test(h)) continue;
-                try {
-                  const host = new URL(h).hostname;
-                  if (!/google\./i.test(host)) {
-                    website = h;
-                    break;
-                  }
-                } catch {
-                  /* skip */
-                }
-              }
-            }
-            return { name, location, website };
-          });
-
-          const companyName = extracted.name || registrableNameFromUrl(placeUrl);
-          if (!extracted.website) {
-            this.logger.debug(`No website for Maps listing: ${companyName} — saving basic lead`);
-            leads.push({
-              companyName,
-              domain: null,
-              emails: [],
-              consentBasisUrl: placeUrl,
-              sourceUrl: placeUrl,
-              initialSummary: `Google Maps listing captured for query: ${q}`,
-              location: extracted.location || undefined,
-              sourceType: LeadSourceType.GOOGLE_MAPS,
-            });
-            continue;
-          }
-
-          const boundedLead = await withTimeout(
-            this.website.crawlFromSeed(extracted.website, {
-              sourceType: LeadSourceType.GOOGLE_MAPS,
-              sourceUrl: placeUrl,
-              searchQuery: q,
-              companyNameHint: companyName,
-              locationHint: extracted.location || undefined,
-            }),
-            this.perListingCrawlTimeoutMs(),
-          ).catch(() => null);
-          if (boundedLead) {
-            leads.push(boundedLead);
-          } else {
-            leads.push({
-              companyName,
-              domain: null,
-              emails: [],
-              consentBasisUrl: placeUrl,
-              sourceUrl: placeUrl,
-              initialSummary: `Google Maps listing captured for query: ${q}`,
-              location: extracted.location || undefined,
-              sourceType: LeadSourceType.GOOGLE_MAPS,
-            });
-          }
-        } catch (err) {
-          this.logger.warn(`Maps place scrape failed: ${err instanceof Error ? err.message : err}`);
-        }
-      }
-      } finally {
-        await ctx.close().catch(() => undefined);
-      }
-    } finally {
-      await browser?.close();
+    const apifyToken = this.apifyToken();
+    if (!apifyToken) {
+      this.logger.warn('APIFY_TOKEN is required for maps search source when using Apify Google Search scraper.');
+      return [];
     }
 
-    return leads;
-  }
-}
+    const results = await this.searchCompanyCandidates(q, apifyToken);
+    if (results.length === 0) {
+      return [];
+    }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
+    const leads: WebsiteLeadPayload[] = [];
+    for (const item of results) {
+      const sourceUrl = this.fallbackSourceUrl(item);
+      if (!sourceUrl) continue;
 
-function registrableNameFromUrl(placeUrl: string): string {
-  try {
-    const u = new URL(placeUrl);
-    const path = decodeURIComponent(u.pathname);
-    const m = path.match(/\/place\/([^/]+)/);
-    if (m) return m[1].replace(/\+/g, ' ').trim();
-  } catch {
-    /* skip */
+      const website = this.resolveCandidateWebsite(item);
+      const companyName = this.toDisplayName(item, sourceUrl);
+      const location = undefined;
+
+      if (!website) {
+        leads.push({
+          companyName,
+          domain: null,
+          emails: [],
+          consentBasisUrl: sourceUrl,
+          sourceUrl,
+          initialSummary: this.buildSummary(q, item),
+          location,
+          sourceType: LeadSourceType.GOOGLE_MAPS,
+          searchQuery: q,
+        });
+        continue;
+      }
+
+      const crawled = await withTimeout(
+        this.website.crawlFromSeed(website, {
+          sourceType: LeadSourceType.GOOGLE_MAPS,
+          sourceUrl,
+          searchQuery: q,
+          companyNameHint: companyName,
+          locationHint: location,
+        }),
+        this.perListingCrawlTimeoutMs(),
+      ).catch(() => null);
+
+      if (crawled) {
+        leads.push(crawled);
+        continue;
+      }
+
+      leads.push({
+        companyName,
+        domain: null,
+        emails: [],
+        consentBasisUrl: sourceUrl,
+        sourceUrl,
+        initialSummary: this.buildSummary(q, item),
+        location,
+        sourceType: LeadSourceType.GOOGLE_MAPS,
+        searchQuery: q,
+      });
+    }
+
+    const seen = new Set<string>();
+    const deduped: WebsiteLeadPayload[] = [];
+    for (const lead of leads) {
+      const key = `${(lead.domain ?? '').toLowerCase()}|${lead.companyName.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(lead);
+    }
+
+    this.logger.log(`Apify Google search query "${q}": candidates=${results.length}, leads=${deduped.length}`);
+    return deduped;
   }
-  return 'Unknown business';
+
+  private async searchCompanyCandidates(query: string, apifyToken: string): Promise<CustomSearchItem[]> {
+    const out: CustomSearchItem[] = [];
+    const seen = new Set<string>();
+    const q = `${query} ${this.querySuffix()}`.trim();
+    const payload = await this.fetchApifyGoogleSearchResults(q, apifyToken);
+    for (const item of payload) {
+      const link = this.fallbackSourceUrl(item);
+      if (!link || seen.has(link)) continue;
+      seen.add(link);
+      out.push(item);
+      if (out.length >= this.maxListings()) break;
+    }
+
+    return out;
+  }
+
+  private async fetchApifyGoogleSearchResults(query: string, apifyToken: string): Promise<CustomSearchItem[]> {
+    const actorPath = this.apifyGoogleSearchActorId().replace(/\//g, '~');
+    const url = new URL(`https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`);
+    url.searchParams.set('token', apifyToken);
+    url.searchParams.set('clean', 'true');
+    url.searchParams.set('format', 'json');
+
+    const input = {
+      queries: query,
+      maxPagesPerQuery: this.maxPages(),
+      resultsPerPage: this.searchPageSize(),
+      mobileResults: false,
+      includeUnfilteredResults: false,
+      saveHtml: false,
+    };
+
+    try {
+      return await this.limiter.run(async () => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(input),
+          signal: AbortSignal.timeout(this.requestTimeoutMs()),
+        });
+        if (!res.ok) {
+          const body = await res.text().catch(() => '');
+          this.logger.warn(`Apify Google Search scraper HTTP ${res.status}: ${body.slice(0, 300)}`);
+          return [];
+        }
+        const data = (await res.json()) as unknown;
+        return this.normalizeApifyResults(data);
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Apify Google Search scraper request failed: ${message}`);
+      return [];
+    }
+  }
+
+  private normalizeApifyResults(data: unknown): CustomSearchItem[] {
+    if (!Array.isArray(data)) return [];
+
+    const out: CustomSearchItem[] = [];
+    for (const row of data) {
+      if (!row || typeof row !== 'object') continue;
+      const candidate = row as CustomSearchItem;
+
+      if (Array.isArray(candidate.organicResults)) {
+        for (const organic of candidate.organicResults) {
+          if (!organic || typeof organic !== 'object') continue;
+          out.push({
+            title: organic.title,
+            url: organic.url ?? organic.link,
+            link: organic.link ?? organic.url,
+            description: organic.description ?? organic.snippet,
+            snippet: organic.snippet ?? organic.description,
+            displayedUrl: organic.displayedUrl,
+          });
+        }
+        continue;
+      }
+
+      out.push({
+        title: candidate.title,
+        url: candidate.url ?? candidate.link,
+        link: candidate.link ?? candidate.url,
+        description: candidate.description ?? candidate.snippet,
+        snippet: candidate.snippet ?? candidate.description,
+        displayedUrl: candidate.displayedUrl,
+      });
+    }
+
+    return out;
+  }
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

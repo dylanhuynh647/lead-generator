@@ -10,6 +10,7 @@ import { LeadsService } from '../leads/leads.service';
 import { CreateLeadDto } from '../leads/dto/create-lead.dto';
 import { DirectoryAdapter } from './directory.adapter';
 import { MapsAdapter } from './maps.adapter';
+import { ProspectFitVerifierService } from './prospect-fit-verifier.service';
 import { Tier2AgentService } from './tier2-agent.service';
 import type { WebsiteLeadPayload } from './website.adapter';
 import { WebsiteAdapter } from './website.adapter';
@@ -31,6 +32,9 @@ export class ScrapeRunnerService {
       'blacklisted_finance_crypto_for_physical_wholesale',
       'outside_vertical_food_signal',
       'consumer_or_nonbusiness_signal',
+      'brand_owner_not_reseller',
+      'seller_only_no_channel_buying_signal',
+      'missing_buyer_channel_signal',
     ].includes(reason);
   }
 
@@ -113,6 +117,7 @@ export class ScrapeRunnerService {
     private readonly directory: DirectoryAdapter,
     private readonly leads: LeadsService,
     private readonly tier2Agent: Tier2AgentService,
+    private readonly fitVerifier: ProspectFitVerifierService,
     private readonly config: ConfigService,
     @InjectRepository(ProductProfile)
     private readonly profiles: Repository<ProductProfile>,
@@ -124,14 +129,15 @@ export class ScrapeRunnerService {
 
   async execute(job: ScrapeJob): Promise<ScrapeExecutionResult> {
     const [profile] = await this.profiles.find({ order: { updatedAt: 'DESC' }, take: 1 });
+    this.fitVerifier.beginRun(job.id);
 
     switch (job.sourceType) {
       case LeadSourceType.WEBSITE:
         return this.runWebsite(job.id, job.query, profile);
       case LeadSourceType.GOOGLE_MAPS:
-        return this.runMaps(job.query, profile);
+        return this.runMaps(job.id, job.query, profile);
       case LeadSourceType.DIRECTORY:
-        return this.runDirectory(job.query, profile);
+        return this.runDirectory(job.id, job.query, profile);
       default:
         this.logger.warn(`Unknown source type: ${job.sourceType}`);
         return {
@@ -178,7 +184,7 @@ export class ScrapeRunnerService {
         seed: payload,
         sourceType: payload.sourceType,
         profile,
-        persistLead: (nextPayload) => this.persistLead(nextPayload, profile),
+        persistLead: (nextPayload) => this.persistLead(nextPayload, profile, scrapeJobId),
       });
 
       if (agentResult.persisted) {
@@ -192,7 +198,7 @@ export class ScrapeRunnerService {
     }
 
     if (directCandidates.length > 0) {
-      const tier1Results = await this.persistLeadsBatch(directCandidates, profile);
+      const tier1Results = await this.persistLeadsBatch(directCandidates, profile, scrapeJobId);
       for (const result of tier1Results) {
         if (!result.persisted) continue;
         leadsFound++;
@@ -213,19 +219,20 @@ export class ScrapeRunnerService {
   private async persistLeadsBatch(
     payloads: WebsiteLeadPayload[],
     profile: ProductProfile | null,
+    scrapeJobId: string,
   ): Promise<Array<{ persisted: boolean; score: number; leadId?: string }>> {
     if (!payloads.length) return [];
 
     const out: Array<{ persisted: boolean; score: number; leadId?: string }> = [];
     for (const payload of payloads) {
-      out.push(await this.persistLead(payload, profile));
+      out.push(await this.persistLead(payload, profile, scrapeJobId));
     }
     return out;
   }
 
-  private async runMaps(query: string, profile: ProductProfile | null): Promise<ScrapeExecutionResult> {
+  private async runMaps(scrapeJobId: string, query: string, profile: ProductProfile | null): Promise<ScrapeExecutionResult> {
     const payloads = await this.maps.searchToLeads(query);
-    const results = await this.persistLeadsBatch(payloads, profile);
+    const results = await this.persistLeadsBatch(payloads, profile, scrapeJobId);
 
     let n = 0;
     let maxScore = 0;
@@ -244,9 +251,13 @@ export class ScrapeRunnerService {
     };
   }
 
-  private async runDirectory(query: string, profile: ProductProfile | null): Promise<ScrapeExecutionResult> {
-    const payload = await this.directory.profileToLead(query);
-    if (!payload) {
+  private async runDirectory(
+    scrapeJobId: string,
+    query: string,
+    profile: ProductProfile | null,
+  ): Promise<ScrapeExecutionResult> {
+    const payloads = await this.directory.searchToLeads(query);
+    if (!payloads.length) {
       return {
         leadsFound: 0,
         maxScore: 0,
@@ -255,27 +266,28 @@ export class ScrapeRunnerService {
         tier2SkipCount: 0,
       };
     }
-    const result = await this.persistLead(payload, profile);
-    return result.persisted
-      ? {
-          leadsFound: 1,
-          maxScore: result.score,
-          tier1SuccessCount: 0,
-          tier2SuccessCount: 0,
-          tier2SkipCount: 0,
-        }
-      : {
-          leadsFound: 0,
-          maxScore: 0,
-          tier1SuccessCount: 0,
-          tier2SuccessCount: 0,
-          tier2SkipCount: 0,
-        };
+    const results = await this.persistLeadsBatch(payloads, profile, scrapeJobId);
+    let leadsFound = 0;
+    let maxScore = 0;
+    for (const result of results) {
+      if (!result.persisted) continue;
+      leadsFound += 1;
+      maxScore = Math.max(maxScore, result.score);
+    }
+
+    return {
+      leadsFound,
+      maxScore,
+      tier1SuccessCount: 0,
+      tier2SuccessCount: 0,
+      tier2SkipCount: 0,
+    };
   }
 
   private async persistLead(
     p: WebsiteLeadPayload,
     profile: ProductProfile | null,
+    scrapeJobId: string,
   ): Promise<{ persisted: boolean; score: number; leadId?: string }> {
     const businessEmails = filterBusinessEmails(p.emails ?? []);
 
@@ -299,11 +311,26 @@ export class ScrapeRunnerService {
       );
     }
 
+    const fitVerification = await this.fitVerifier.verify({
+      scrapeJobId,
+      payload: p,
+      profile,
+      heuristicAccepted: fit.accepted,
+      heuristicReason: fit.reason,
+    });
+
+    if (!fitVerification.accepted) {
+      this.logger.debug(
+        `Lead rejected by fit verifier (${fitVerification.reason}): ${p.companyName} (${p.sourceUrl}) score=${fitVerification.score}`,
+      );
+      return { persisted: false, score: fitVerification.score };
+    }
+
     const dto: CreateLeadDto = {
       companyName: p.companyName,
       productName: profile?.productName ?? undefined,
       domain: p.domain ?? undefined,
-      industry: p.industry,
+      industry: fitVerification.industry ?? p.industry,
       location: p.location,
       sourceUrl: p.sourceUrl,
       sourceType: p.sourceType,
@@ -311,7 +338,9 @@ export class ScrapeRunnerService {
       consentBasisUrl: p.consentBasisUrl,
       contactUrl: p.contactUrl,
       initialSummary: p.initialSummary || undefined,
-      summary: p.initialSummary || undefined,
+      summary: fitVerification.summary || p.initialSummary || undefined,
+      score: fitVerification.score,
+      poorFitSignals: fitVerification.poorFitSignals,
     };
 
     const saved = await this.leads.create(dto);
@@ -327,6 +356,8 @@ export class ScrapeRunnerService {
       payload.industry ?? '',
       payload.initialSummary ?? '',
       payload.sourceUrl,
+      payload.contactUrl ?? '',
+      ...(payload.emails ?? []),
       payload.location ?? '',
     ]
       .join(' ')
@@ -340,12 +371,26 @@ export class ScrapeRunnerService {
       /\bbulk\b/,
       /\bdistributor(s)?\b/,
       /\breseller(s)?\b/,
-      /\bsupplier(s)?\b/,
       /\bprocurement\b/,
       /\bpurchasing\b/,
       /\bb2b\b/,
       /\btrade\b/,
       /\bdealer(s)?\b/,
+    ];
+    const buyerChannelSignals = [
+      /\bwholesale account\b/,
+      /\bbecome (a )?(dealer|retailer|stockist|reseller|partner)\b/,
+      /\bretail(er)? partners?\b/,
+      /\bdistributor(s)?\b/,
+      /\breseller(s)?\b/,
+      /\bprocurement\b/,
+      /\bpurchasing\b/,
+      /\bvendor (application|registration)\b/,
+      /\bchannel partners?\b/,
+      /\bfor retailers\b/,
+      /\bfor distributors\b/,
+      /\bfor dealers\b/,
+      /\bprivate label\b/,
     ];
     const disqualifiers = [
       /\bpersonal blog\b/,
@@ -359,8 +404,10 @@ export class ScrapeRunnerService {
     const foodSignals = /(restaurant|cafe|coffee|bakery|foodservice|food\s+delivery|catering|grocery|supermarket|meal\s+prep)/i;
     const financeCryptoSignals = /(crypto|blockchain|web3|nft|token|defi|wallet|exchange|trading\s*platform|brokerage|hedge\s*fund|venture\s*capital|fintech|bank|banking|insurance|asset\s*management|investment\s*firm|payment\s*gateway|payments\s*processor)/i;
     const brandOwnerSignals = /(official\s+site|our\s+collections?|our\s+brand|shop\s+now|direct\s+to\s+consumer|d2c|founded\s+in|brand\s+story)/i;
+    const storefrontSignals = /(add\s+to\s+cart|checkout|new arrivals|lookbook|size chart|shop now|buy now|wishlist|free shipping|returns? policy)/i;
 
     const hasWholesaleSignal = wholesaleSignals.some((rx) => rx.test(observableText));
+    const hasBuyerChannelSignal = buyerChannelSignals.some((rx) => rx.test(combinedText));
     const hasDisqualifier = disqualifiers.some((rx) => rx.test(observableText));
     const hasFoodSignal = foodSignals.test(observableText);
     const hasFinanceCryptoSignal = financeCryptoSignals.test(observableText);
@@ -379,9 +426,16 @@ export class ScrapeRunnerService {
     const hasIndustryFit = profileIndustries.some((i) => combinedText.includes(i));
 
     const looksLikeBrandOwner = brandOwnerSignals.test(observableText);
-    const hasResellerChannelSignal = /(distributor|reseller|wholesale|supplier|procurement|purchasing|private\s*label)/i.test(
+    const looksLikeStorefront = storefrontSignals.test(observableText);
+    const hasRoleBasedSalesEmail = (payload.emails ?? []).some((email) =>
+      /^(sales|wholesale|distribution|dealer|procurement|purchasing|commercial|partner|bizdev|business|orders?)@/i.test(
+        email,
+      ),
+    );
+    const hasResellerChannelSignal = /(distributor|reseller|wholesale|procurement|purchasing|private\s*label|dealer|stockist|retail\s+partners?)/i.test(
       observableText,
     );
+    const buyerIntentMet = hasBuyerChannelSignal || hasRoleBasedSalesEmail || hasResellerChannelSignal;
 
     if (hasDisqualifier) {
       return { accepted: false, reason: 'consumer_or_nonbusiness_signal' };
@@ -395,8 +449,16 @@ export class ScrapeRunnerService {
       return { accepted: false, reason: 'blacklisted_finance_crypto_for_physical_wholesale' };
     }
 
-    if (looksLikeBrandOwner && !hasResellerChannelSignal) {
+    if (looksLikeBrandOwner && !buyerIntentMet) {
       return { accepted: false, reason: 'brand_owner_not_reseller' };
+    }
+
+    if (looksLikeStorefront && !buyerIntentMet) {
+      return { accepted: false, reason: 'seller_only_no_channel_buying_signal' };
+    }
+
+    if (!buyerIntentMet) {
+      return { accepted: false, reason: 'missing_buyer_channel_signal' };
     }
 
     if (!hasWholesaleSignal && !(hasB2BSignal && (hasKeywordFit || hasIndustryFit))) {

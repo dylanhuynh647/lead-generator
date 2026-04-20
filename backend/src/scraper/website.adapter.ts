@@ -13,6 +13,7 @@ export type WebsiteLeadPayload = {
   companyName: string;
   domain: string | null;
   emails: string[];
+  employeeCount?: number;
   consentBasisUrl: string;
   contactUrl?: string;
   sourceUrl: string;
@@ -69,6 +70,19 @@ export class WebsiteAdapter {
 
   private maxDiscoveredDomains(): number {
     return Math.max(1, Math.min(12, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 5)));
+  }
+
+  private searchEngineProvider(): 'duckduckgo' | 'google' {
+    const raw = (this.config.get<string>('SCRAPER_SEARCH_ENGINE_PROVIDER') ?? 'duckduckgo').trim().toLowerCase();
+    return raw === 'google' ? 'google' : 'duckduckgo';
+  }
+
+  private apifyToken(): string {
+    return (this.config.get<string>('APIFY_TOKEN') ?? '').trim();
+  }
+
+  private apifyGoogleSearchActorId(): string {
+    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ?? 'apify/google-search-scraper').trim();
   }
 
   private domainAiTopUpThreshold(): number {
@@ -223,49 +237,27 @@ export class WebsiteAdapter {
       return `${q} wholesale distributor private label value apparel`;
     };
 
-    const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(prependHints(query))}`;
-    let res: Response | null = null;
-    try {
-      res = await this.fetchWithRetry(
-        searchUrl,
-        {
-          headers: { 'User-Agent': this.scraper.getUserAgent() },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
-        },
-        2,
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Domain discovery search failed (network) for query "${query}": ${message}`);
-      await this.scraper.addComplianceDecision(
-        `search:${query}`,
-        false,
-        'domain_discovery_network_error',
-      );
-      return this.discoverFromBing(prependHints(query));
-    }
+    const hintedQuery = prependHints(query);
+    const primaryProvider = this.searchEngineProvider();
+    let seeds =
+      primaryProvider === 'google'
+        ? await this.discoverFromGoogleSearchApi(hintedQuery)
+        : await this.discoverFromDuckDuckGo(hintedQuery);
 
-    if (!res.ok) {
-      this.logger.warn(`Domain discovery search failed (${res.status}) for query: ${query}`);
-      await this.scraper.addComplianceDecision(
-        `search:${query}`,
-        false,
-        `domain_discovery_http_${res.status}`,
-      );
-      return this.discoverFromBing(prependHints(query));
-    }
-
-    const html = await res.text();
-    let seeds = this.extractSeedsFromSearchHtml(html, 'https://duckduckgo.com');
     if (seeds.length === 0) {
-      seeds = await this.discoverFromBing(prependHints(query));
+      seeds =
+        primaryProvider === 'google'
+          ? await this.discoverFromDuckDuckGo(hintedQuery)
+          : await this.discoverFromGoogleSearchApi(hintedQuery);
     }
     if (seeds.length === 0) {
-      seeds = await this.discoverFromJina(prependHints(query));
+      seeds = await this.discoverFromBing(hintedQuery);
+    }
+    if (seeds.length === 0) {
+      seeds = await this.discoverFromJina(hintedQuery);
     }
     if (seeds.length <= this.domainAiTopUpThreshold()) {
-      const aiSeedQuery = prependHints(query);
+      const aiSeedQuery = hintedQuery;
       const cachedDomains = this.getCachedDomainSuggestions(aiSeedQuery);
       const aiDomains =
         cachedDomains ??
@@ -298,6 +290,122 @@ export class WebsiteAdapter {
         `domain_discovery_candidates_${seeds.length}`,
       );
     }
+    return seeds;
+  }
+
+  private async discoverFromDuckDuckGo(query: string): Promise<string[]> {
+    const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    let res: Response;
+    try {
+      res = await this.fetchWithRetry(
+        searchUrl,
+        {
+          headers: { 'User-Agent': this.scraper.getUserAgent() },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20_000),
+        },
+        2,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`DuckDuckGo discovery failed (network) for query "${query}": ${message}`);
+      return [];
+    }
+
+    if (!res.ok) {
+      this.logger.warn(`DuckDuckGo discovery failed (${res.status}) for query: ${query}`);
+      return [];
+    }
+
+    const html = await res.text();
+    return this.extractSeedsFromSearchHtml(html, 'https://duckduckgo.com');
+  }
+
+  private async discoverFromGoogleSearchApi(query: string): Promise<string[]> {
+    const apifyToken = this.apifyToken();
+    if (!apifyToken) {
+      return [];
+    }
+
+    const max = this.maxDiscoveredDomains();
+    const hosts = new Set<string>();
+    const seeds: string[] = [];
+    const actorPath = this.apifyGoogleSearchActorId().replace(/\//g, '~');
+    const apiUrl = new URL(`https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`);
+    apiUrl.searchParams.set('token', apifyToken);
+    apiUrl.searchParams.set('clean', 'true');
+    apiUrl.searchParams.set('format', 'json');
+
+    const input = {
+      queries: query,
+      maxPagesPerQuery: Math.max(1, Math.min(5, Number(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES') ?? 2))),
+      resultsPerPage: Math.max(1, Math.min(10, max)),
+      mobileResults: false,
+      includeUnfilteredResults: false,
+      saveHtml: false,
+    };
+
+    try {
+      const res = await this.fetchWithRetry(
+        apiUrl.toString(),
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': this.scraper.getUserAgent(),
+          },
+          body: JSON.stringify(input),
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20_000),
+        },
+        2,
+      );
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        this.logger.warn(`Apify Google search scraper failed (${res.status}) for query "${query}": ${body.slice(0, 200)}`);
+        return [];
+      }
+
+      const rows = (await res.json()) as unknown;
+      if (!Array.isArray(rows)) return [];
+
+      const candidateUrls: string[] = [];
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const rec = row as {
+          url?: string;
+          link?: string;
+          organicResults?: Array<{ url?: string; link?: string }>;
+        };
+        if (Array.isArray(rec.organicResults)) {
+          for (const organic of rec.organicResults) {
+            const href = (organic?.url ?? organic?.link ?? '').trim();
+            if (href) candidateUrls.push(href);
+          }
+          continue;
+        }
+        const href = (rec.url ?? rec.link ?? '').trim();
+        if (href) candidateUrls.push(href);
+      }
+
+      for (const href of candidateUrls) {
+        const resolved = this.resolveSearchResultUrl(href, 'https://www.google.com');
+        if (!resolved) continue;
+
+        const host = registrableHost(resolved);
+        if (!host || hosts.has(host) || this.isExcludedDiscoveryHost(host) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+          continue;
+        }
+
+        hosts.add(host);
+        seeds.push(`https://${host}/`);
+        if (seeds.length >= max) break;
+      }
+    } catch (err) {
+      this.logger.warn(`Apify Google search scraper request failed for query "${query}": ${String(err)}`);
+    }
+
     return seeds;
   }
 
@@ -491,6 +599,7 @@ export class WebsiteAdapter {
       companyNameHint?: string;
       locationHint?: string;
       industryHint?: string;
+      employeeCountHint?: number;
     },
   ): Promise<WebsiteLeadPayload | null> {
     const sourceType = options?.sourceType ?? LeadSourceType.WEBSITE;
@@ -610,6 +719,9 @@ export class WebsiteAdapter {
         companyName: this.normalizeCompanyName(companyName),
         domain,
         emails,
+        employeeCount: Number.isFinite(options?.employeeCountHint)
+          ? Math.max(1, Math.trunc(Number(options?.employeeCountHint)))
+          : undefined,
         consentBasisUrl,
         contactUrl,
         sourceUrl: options?.sourceUrl ?? seed.href,

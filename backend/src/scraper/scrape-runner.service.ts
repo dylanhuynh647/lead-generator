@@ -111,6 +111,60 @@ export class ScrapeRunnerService {
     );
   }
 
+  private looksLikeCompanyName(name: string): boolean {
+    const trimmed = name.trim().replace(/\s+/g, ' ');
+    if (!trimmed || trimmed.length < 2) return false;
+
+    const generic = new Set([
+      'home',
+      'about',
+      'contact',
+      'products',
+      'product',
+      'services',
+      'service',
+      'directory',
+      'listing',
+      'search results',
+      'result',
+      'none',
+      'unknown',
+    ]);
+    if (generic.has(trimmed.toLowerCase())) return false;
+
+    if (/(^|\s)(best|top|near me|in ontario|in canada|suppliers?|buyers?|wholesalers?)($|\s)/i.test(trimmed)) {
+      return false;
+    }
+
+    if (/\b(click here|learn more|read more|view details|open now)\b/i.test(trimmed)) {
+      return false;
+    }
+
+    return true;
+  }
+
+  private hasContactSignal(payload: WebsiteLeadPayload, businessEmails: string[]): boolean {
+    return businessEmails.length > 0 || !!payload.contactUrl?.trim();
+  }
+
+  private isCompanyCandidate(payload: WebsiteLeadPayload): boolean {
+    if (!this.looksLikeCompanyName(payload.companyName)) {
+      return false;
+    }
+    if (this.isIrrelevantDomain(payload)) {
+      return false;
+    }
+
+    const text = [payload.companyName, payload.initialSummary ?? '', payload.searchQuery ?? '']
+      .join(' ')
+      .toLowerCase();
+    if (/(search result|results for|directory of|list of|find .* near me)/i.test(text)) {
+      return false;
+    }
+
+    return true;
+  }
+
   constructor(
     private readonly website: WebsiteAdapter,
     private readonly maps: MapsAdapter,
@@ -290,6 +344,20 @@ export class ScrapeRunnerService {
     scrapeJobId: string,
   ): Promise<{ persisted: boolean; score: number; leadId?: string }> {
     const businessEmails = filterBusinessEmails(p.emails ?? []);
+
+    if (!this.isCompanyCandidate(p)) {
+      this.logger.debug(
+        `Lead rejected by company identity gate: ${p.companyName} (${p.sourceUrl})`,
+      );
+      return { persisted: false, score: 0 };
+    }
+
+    if (!this.hasContactSignal(p, businessEmails)) {
+      this.logger.debug(
+        `Lead rejected due to missing contact signals: ${p.companyName} (${p.sourceUrl})`,
+      );
+      return { persisted: false, score: 0 };
+    }
 
     if (!this.matchesTargetRegion(p.location, profile) && !this.hasOntarioSearchSignal(p)) {
       this.logger.debug(

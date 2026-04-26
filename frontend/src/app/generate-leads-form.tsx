@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { apiPost, apiPut } from "@/lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
+import ProgressOverlay from "./progress-overlay";
 
 type QuerySourceType = "googleMaps" | "openWeb" | "directories";
 type PersonaSource = "ai_generated" | "user_defined";
@@ -70,6 +71,13 @@ type StartScrapingResponse = {
   failures: Array<{ queryId: string; query: string; reason: string }>;
 };
 
+type ScrapeJobStatus = "queued" | "running" | "completed" | "failed";
+
+type ScrapeJobStatusSnapshot = {
+  id: string;
+  status: ScrapeJobStatus;
+};
+
 type GenerationMode = "standard" | "extended";
 
 type PersonaPreview = {
@@ -83,11 +91,14 @@ type ReasonPersonasResponse = {
   productName: string;
   productCategory: string;
   region: string;
+  supplierCompanyName?: string | null;
   generationMode: GenerationMode;
   personas: PersonaPreview[];
 };
 
 type AiStage = "idle" | "reasoning" | "querying" | "saving" | "done";
+type LeadGenerationStage = "idle" | "preparing" | "enriching" | "queueing";
+type RegenerationStage = "idle" | "saving" | "regenerating" | "syncing";
 
 const SOURCE_ORDER: QuerySourceType[] = ["googleMaps", "openWeb", "directories"];
 
@@ -119,6 +130,7 @@ function flattenQueries(queries: PersonaQueries): QueryItem[] {
 export default function GenerateLeadsForm() {
   const [productName, setProductName] = useState("");
   const [productCategory, setProductCategory] = useState("");
+  const [supplierCompanyName, setSupplierCompanyName] = useState("");
   const [region, setRegion] = useState("Ontario, Canada");
   const [generationMode, setGenerationMode] = useState<GenerationMode>("standard");
   const [querySet, setQuerySet] = useState<QuerySetResponse | null>(null);
@@ -131,8 +143,12 @@ export default function GenerateLeadsForm() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [aiStage, setAiStage] = useState<AiStage>("idle");
+  const [leadGenerationStage, setLeadGenerationStage] = useState<LeadGenerationStage>("idle");
+  const [regenerationStage, setRegenerationStage] = useState<RegenerationStage>("idle");
   const [personaPreview, setPersonaPreview] = useState<PersonaPreview[]>([]);
   const [expandedPersonaIds, setExpandedPersonaIds] = useState<string[]>([]);
+  const [activeScrapeJobIds, setActiveScrapeJobIds] = useState<string[]>([]);
+  const [scrapeStatusByJobId, setScrapeStatusByJobId] = useState<Record<string, ScrapeJobStatus>>({});
   const tempId = useRef(0);
 
   const nextTempId = (): string => {
@@ -243,6 +259,7 @@ export default function GenerateLeadsForm() {
     e.preventDefault();
     const name = productName.trim();
     const category = productCategory.trim();
+    const supplierName = supplierCompanyName.trim();
     const targetRegion = region.trim();
     if (!name || !category || !targetRegion) return;
 
@@ -259,6 +276,7 @@ export default function GenerateLeadsForm() {
           productName: name,
           productCategory: category,
           region: targetRegion,
+          supplierCompanyName: supplierName || undefined,
           generationMode,
         },
       );
@@ -269,6 +287,7 @@ export default function GenerateLeadsForm() {
         productName: name,
         productCategory: category,
         region: targetRegion,
+        supplierCompanyName: supplierName || undefined,
         generationMode,
         personas: reasoned.personas,
       });
@@ -293,6 +312,7 @@ export default function GenerateLeadsForm() {
     if (!confirm) return;
 
     setRegenerating(true);
+    setRegenerationStage("saving");
     setError(null);
     setNotice(null);
 
@@ -302,12 +322,15 @@ export default function GenerateLeadsForm() {
         if (!saved) return;
       }
 
+      setRegenerationStage("regenerating");
+
       const data = await apiPost<QuerySetResponse>(
         `/product-profile/query-sets/${querySet.id}/regenerate`,
         {
           preserveManualAdditions: true,
         },
       );
+      setRegenerationStage("syncing");
       setFromQuerySet(data);
       setNotice("Query set regenerated.");
     } catch (err) {
@@ -315,6 +338,7 @@ export default function GenerateLeadsForm() {
       setError(message);
     } finally {
       setRegenerating(false);
+      setRegenerationStage("idle");
     }
   }
 
@@ -322,6 +346,7 @@ export default function GenerateLeadsForm() {
     if (!querySet) return;
 
     setStarting(true);
+    setLeadGenerationStage("preparing");
     setError(null);
     setNotice(null);
 
@@ -338,6 +363,7 @@ export default function GenerateLeadsForm() {
       );
 
       if (hasEnabledDirectoryQueries) {
+        setLeadGenerationStage("enriching");
         try {
           await apiPost("/settings/directory-tos", {});
         } catch {
@@ -345,11 +371,17 @@ export default function GenerateLeadsForm() {
         }
       }
 
+      setLeadGenerationStage("queueing");
+
       const data = await apiPost<StartScrapingResponse>(
         `/product-profile/query-sets/${querySet.id}/start-scraping`,
         {},
       );
       setFromQuerySet(data.querySet);
+      setActiveScrapeJobIds(data.jobs.map((job) => job.id));
+      setScrapeStatusByJobId(
+        Object.fromEntries(data.jobs.map((job) => [job.id, "queued" as ScrapeJobStatus])),
+      );
 
       if (data.failures.length > 0) {
         setNotice(
@@ -363,6 +395,7 @@ export default function GenerateLeadsForm() {
       setError(message);
     } finally {
       setStarting(false);
+      setLeadGenerationStage("idle");
     }
   }
 
@@ -447,6 +480,165 @@ export default function GenerateLeadsForm() {
     return null;
   }
 
+  const queryProgress =
+    aiStage === "reasoning" ? 34 : aiStage === "querying" ? 67 : aiStage === "saving" ? 90 : 100;
+  const queryStatusLabel =
+    aiStage === "reasoning"
+      ? "Reasoning buyer personas"
+      : aiStage === "querying"
+        ? "Generating source-specific search queries"
+        : aiStage === "saving"
+          ? "Persisting query set"
+          : "Processing query generation";
+
+  const regenerationProgress =
+    regenerationStage === "saving"
+      ? 32
+      : regenerationStage === "regenerating"
+        ? 68
+        : regenerationStage === "syncing"
+          ? 92
+          : 18;
+  const regenerationStatusLabel =
+    regenerationStage === "saving"
+      ? "Saving pending query edits"
+      : regenerationStage === "regenerating"
+        ? "Regenerating personas and source queries"
+        : regenerationStage === "syncing"
+          ? "Syncing refreshed query set"
+          : "Preparing regeneration";
+
+  const leadProgress =
+    leadGenerationStage === "preparing"
+      ? 34
+      : leadGenerationStage === "enriching"
+        ? 64
+        : leadGenerationStage === "queueing"
+          ? 90
+          : 24;
+  const leadStatusLabel =
+    leadGenerationStage === "preparing"
+      ? "Preparing scrape-ready lead workflow"
+      : leadGenerationStage === "enriching"
+        ? "Processing enrichment prerequisites"
+        : leadGenerationStage === "queueing"
+          ? "Queueing lead generation jobs"
+          : "Processing lead generation";
+
+  const scrapeProgressSummary = useMemo(() => {
+    const total = activeScrapeJobIds.length;
+    if (!total) {
+      return {
+        total: 0,
+        queued: 0,
+        running: 0,
+        completed: 0,
+        failed: 0,
+        finished: false,
+        progress: 0,
+        label: "Waiting for scrape jobs",
+      };
+    }
+
+    let queued = 0;
+    let running = 0;
+    let completed = 0;
+    let failed = 0;
+
+    for (const jobId of activeScrapeJobIds) {
+      const status = scrapeStatusByJobId[jobId] ?? "queued";
+      if (status === "completed") completed += 1;
+      else if (status === "failed") failed += 1;
+      else if (status === "running") running += 1;
+      else queued += 1;
+    }
+
+    const finished = completed + failed >= total;
+    const progress = Math.max(2, Math.round(((completed + failed) / total) * 100));
+
+    let label = "Queued for scraping";
+    if (running > 0) {
+      label = `Scraping in progress (${running} running)`;
+    } else if (queued > 0) {
+      label = `Waiting in queue (${queued} queued)`;
+    }
+    if (finished) {
+      label = failed > 0 ? `Completed with ${failed} failed job(s)` : "Scraping completed";
+    }
+
+    return {
+      total,
+      queued,
+      running,
+      completed,
+      failed,
+      finished,
+      progress,
+      label,
+    };
+  }, [activeScrapeJobIds, scrapeStatusByJobId]);
+
+  useEffect(() => {
+    if (!activeScrapeJobIds.length) {
+      setScrapeStatusByJobId({});
+      return;
+    }
+
+    let disposed = false;
+
+    const poll = async () => {
+      try {
+        const snapshots = await Promise.all(
+          activeScrapeJobIds.map((jobId) => apiGet<ScrapeJobStatusSnapshot | { error: string }>(`/scrape-jobs/${jobId}`)),
+        );
+        if (disposed) return;
+        setScrapeStatusByJobId((previous) => {
+          const next: Record<string, ScrapeJobStatus> = {};
+          for (let i = 0; i < activeScrapeJobIds.length; i += 1) {
+            const jobId = activeScrapeJobIds[i];
+            const row = snapshots[i] as ScrapeJobStatusSnapshot | { error: string };
+            if (typeof (row as { error?: string }).error === "string") {
+              next[jobId] = previous[jobId] ?? "queued";
+              continue;
+            }
+            const status = (row as ScrapeJobStatusSnapshot).status;
+            next[jobId] =
+              status === "completed" || status === "failed" || status === "running" || status === "queued"
+                ? status
+                : "queued";
+          }
+          return next;
+        });
+      } catch {
+        // Ignore transient polling failures and keep previous statuses.
+      }
+    };
+
+    void poll();
+    const timer = setInterval(() => {
+      void poll();
+    }, 1400);
+
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [activeScrapeJobIds]);
+
+  useEffect(() => {
+    if (!activeScrapeJobIds.length) return;
+    if (!scrapeProgressSummary.finished) return;
+
+    const timer = window.setTimeout(() => {
+      setActiveScrapeJobIds([]);
+      setScrapeStatusByJobId({});
+    }, 1800);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeScrapeJobIds, scrapeProgressSummary.finished]);
+
   return (
     <section className="rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.88)] p-5 shadow-[0_24px_90px_rgba(3,8,20,0.22)] sm:p-6">
       <div className="flex flex-col gap-3 border-b border-white/10 pb-5 lg:flex-row lg:items-end lg:justify-between">
@@ -464,7 +656,7 @@ export default function GenerateLeadsForm() {
       </div>
 
       <form onSubmit={onGenerate} className="mt-4 flex flex-col gap-3">
-        <div className="grid gap-3 lg:grid-cols-4 lg:items-start">
+        <div className="grid gap-3 lg:grid-cols-5 lg:items-start">
           <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
             <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
               Product name
@@ -488,6 +680,19 @@ export default function GenerateLeadsForm() {
               onChange={(e) => setProductCategory(e.target.value)}
               className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
               placeholder="Enter product category"
+            />
+          </label>
+
+          <label className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/72">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/45">
+              Supplier company name
+            </span>
+            <input
+              type="text"
+              value={supplierCompanyName}
+              onChange={(e) => setSupplierCompanyName(e.target.value)}
+              className="mt-2 w-full rounded-xl border border-white/10 bg-[rgba(3,8,22,0.85)] px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-[rgba(245,184,0,0.28)]"
+              placeholder="Optional supplier context"
             />
           </label>
 
@@ -538,20 +743,51 @@ export default function GenerateLeadsForm() {
 
       {loadingGenerate || aiStage === "done" ? (
         <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/70">
-          <p className="text-white">AI generation progress</p>
-          <div className="mt-2 grid gap-1 text-white/55 sm:grid-cols-3">
-            <p className={aiStage === "reasoning" ? "text-emerald-400" : ""}>
-              1. Buyer persona reasoning
-            </p>
-            <p className={aiStage === "querying" ? "text-emerald-400" : ""}>
-              2. Source query generation
-            </p>
-            <p className={aiStage === "saving" || aiStage === "done" ? "text-emerald-400" : ""}>
-              3. Persisting query set
-            </p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-white">AI generation progress</p>
+            <span className="rounded-full border border-white/10 bg-white/10 px-2.5 py-0.5 text-[10px] uppercase tracking-[0.18em] text-white/70">
+              {aiStage === "done" ? "Completed" : "In progress"}
+            </span>
           </div>
 
-          {personaPreview.length > 0 ? <p className="mt-2 text-white/55">{personaPreview.length} personas identified.</p> : null}
+          <div className="mt-3 h-1.5 rounded-full bg-white/10">
+            <div
+              className="h-1.5 rounded-full bg-gradient-to-r from-cyan-300 via-emerald-300 to-amber-300 transition-all duration-500"
+              style={{ width: `${queryProgress}%` }}
+            />
+          </div>
+
+          <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            {[
+              { id: 1, key: "reasoning", label: "Buyer persona reasoning" },
+              { id: 2, key: "querying", label: "Source query generation" },
+              { id: 3, key: "saving", label: "Persisting query set" },
+            ].map((step) => {
+              const order = aiStage === "reasoning" ? 1 : aiStage === "querying" ? 2 : 3;
+              const completed = aiStage === "done" || step.id < order;
+              const inProgress = aiStage !== "done" && step.id === order;
+
+              return (
+                <div
+                  key={step.key}
+                  className={`rounded-xl border px-3 py-2 transition ${
+                    completed
+                      ? "border-emerald-300/35 bg-emerald-300/10 text-emerald-100"
+                      : inProgress
+                        ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.12)] text-[var(--accent)]"
+                        : "border-white/10 bg-white/5 text-white/50"
+                  }`}
+                >
+                  <p className="text-[10px] uppercase tracking-[0.18em]">Step {step.id}</p>
+                  <p className="mt-1 text-[11px]">{step.label}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          {personaPreview.length > 0 ? (
+            <p className="mt-2 text-white/55">{personaPreview.length} personas identified.</p>
+          ) : null}
         </div>
       ) : null}
 
@@ -595,8 +831,17 @@ export default function GenerateLeadsForm() {
           </div>
 
           <div className="space-y-3">
-            {draftPersonas.map((persona) => (
-              <article key={persona.id} className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.72)] p-4 text-xs text-white/70">
+            {draftPersonas.map((persona, index) => (
+              <article
+                key={persona.id}
+                className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.72)] p-4 text-xs text-white/70"
+                style={{
+                  animation: `persona-enter 640ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(
+                    index * 55,
+                    330,
+                  )}ms both`,
+                }}
+              >
                 {(() => {
                   const isExpanded = expandedPersonaIds.includes(persona.id);
                   const queryCount = flattenQueries(persona.queries).length;
@@ -608,6 +853,7 @@ export default function GenerateLeadsForm() {
                     <input
                       type="checkbox"
                       checked={persona.enabled}
+                      className="h-4 w-4 accent-[var(--accent)]"
                       onChange={(e) =>
                         updatePersona(persona.id, (current) => ({
                           ...current,
@@ -639,10 +885,15 @@ export default function GenerateLeadsForm() {
                   <span>{enabledQueryCount}/{queryCount} queries enabled</span>
                 </div>
 
-                {isExpanded ? (
-                  <>
-
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <div
+                  className={`mt-2 grid overflow-hidden transition-[grid-template-rows,opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isExpanded
+                      ? "grid-rows-[1fr] opacity-100 translate-y-0"
+                      : "grid-rows-[0fr] opacity-0 -translate-y-1 pointer-events-none"
+                  }`}
+                >
+                <div className="overflow-hidden">
+                <div className="grid gap-2 sm:grid-cols-2">
                   <label className="text-white/60">
                     Persona name
                     <input
@@ -699,6 +950,7 @@ export default function GenerateLeadsForm() {
                                 <input
                                   type="checkbox"
                                   checked={query.enabled}
+                                  className="h-4 w-4 accent-[var(--accent)]"
                                   onChange={(e) =>
                                     updateQuery(persona.id, sourceType, query.id, (current) => ({
                                       ...current,
@@ -749,8 +1001,8 @@ export default function GenerateLeadsForm() {
                     </div>
                   ))}
                 </div>
-                  </>
-                ) : null}
+                </div>
+                </div>
                     </>
                   );
                 })()}
@@ -773,6 +1025,75 @@ export default function GenerateLeadsForm() {
           </footer>
         </div>
       ) : null}
+
+      <ProgressOverlay
+        open={loadingGenerate}
+        title="Generating Query Plan"
+        progress={queryProgress}
+        statusLabel={queryStatusLabel}
+        rotatingMessages={[
+          "Loading market context...",
+          "Processing buyer signals...",
+          "Building persona-driven queries...",
+          "Validating generated query mix...",
+        ]}
+      />
+
+      <ProgressOverlay
+        open={starting}
+        title="Generating Leads"
+        progress={leadProgress}
+        statusLabel={leadStatusLabel}
+        rotatingMessages={[
+          "Loading query set details...",
+          "Processing lead discovery pipeline...",
+          "Enriching leads and eligibility checks...",
+          "Queueing jobs for collection...",
+        ]}
+      />
+
+      <ProgressOverlay
+        open={activeScrapeJobIds.length > 0}
+        title="Scraping In Progress"
+        progress={scrapeProgressSummary.progress}
+        statusLabel={scrapeProgressSummary.label}
+        rotatingMessages={[
+          "Collecting pages and business contact signals...",
+          "Validating company-level fit and lead quality...",
+          "Saving qualified leads to the table...",
+          "Finalizing scrape job states...",
+        ]}
+      />
+
+      <ProgressOverlay
+        open={regenerating}
+        title="Regenerating Query Plan"
+        progress={regenerationProgress}
+        statusLabel={regenerationStatusLabel}
+        rotatingMessages={[
+          "Loading current personas and query edits...",
+          "Processing product-aligned persona refresh...",
+          "Rebuilding source-specific query mix...",
+          "Finalizing regenerated query set...",
+        ]}
+      />
+
+      <style jsx>{`
+        @keyframes persona-enter {
+          0% {
+            opacity: 0;
+            transform: translateY(8px) scale(0.992);
+          }
+          65% {
+            opacity: 1;
+            transform: translateY(-1px) scale(1.001);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+      `}</style>
     </section>
   );
 }

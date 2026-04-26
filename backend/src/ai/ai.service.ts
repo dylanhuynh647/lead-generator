@@ -57,8 +57,15 @@ export type EmailDraftOutput = {
 
 export type EmailComplianceProfile = {
   senderName: string;
+  senderTitle: string;
+  companyName: string;
   senderEmail: string;
+  phone: string;
+  website: string;
   postalAddress: string;
+  catalogueUrl: string;
+  bookCallUrl: string;
+  unsubscribeUrl: string;
   unsubscribeText: string;
 };
 
@@ -118,6 +125,7 @@ export class AiService {
   private readonly personaTimeoutMs: number;
   private readonly personaRetryMaxAttempts: number;
   private readonly queryTimeoutMs: number;
+  private readonly generationAlignmentMaxAttempts: number;
   private readonly enrichmentBatchConfig: EnrichmentBatchConfig;
   private readonly responseCacheTtlMs: number;
   private readonly responseCacheMaxEntries: number;
@@ -173,6 +181,12 @@ export class AiService {
       15_000,
       3_000,
       this.requestTimeoutMs,
+    );
+    this.generationAlignmentMaxAttempts = clampInt(
+      this.config.get('AI_GENERATION_ALIGNMENT_MAX_ATTEMPTS'),
+      3,
+      1,
+      5,
     );
     this.textMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_TEXT'), 256, 64, 1024);
     this.systemMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_SYSTEM'), 512, 128, 2048);
@@ -452,11 +466,17 @@ export class AiService {
       .trim();
   }
 
-  private buildPersonaCacheKey(productName: string, productCategory: string, region: string): string {
+  private buildPersonaCacheKey(
+    productName: string,
+    productCategory: string,
+    region: string,
+    supplierCompanyName?: string,
+  ): string {
     return [
       this.normalizePersonaCacheValue(productName),
       this.normalizePersonaCacheValue(productCategory),
       this.normalizePersonaCacheValue(region),
+      this.normalizePersonaCacheValue(supplierCompanyName ?? ''),
     ].join('||');
   }
 
@@ -846,138 +866,15 @@ export class AiService {
     productCategory: string,
     region: string,
     mode: QueryGenerationMode = 'standard',
+    supplierCompanyName?: string,
   ): Promise<Array<BuyerPersona & PersonaQuerySet['queries']>> {
-    const config = this.resolveQueryGenerationConfig(mode);
-    if (!this.client) {
-      return this.generatePersonaQuerySet(productName, productCategory, region, mode);
-    }
-
-    const systemPrompt = `You are a B2B prospecting strategist.
-Generate buyer personas and high-yield search queries in one pass.
-Return JSON only. Do not include markdown or commentary.`;
-
-    const userPrompt = `Product: ${productName}
-Product Category: ${productCategory}
-Target Region: ${region}
-
-Return JSON exactly in this schema:
-{
-  "personas": [
-    {
-      "id": "persona_001",
-      "name": "...",
-      "businessType": "...",
-      "reasoning": "...",
-      "queries": {
-        "googleMaps": ["..."],
-        "openWeb": ["..."],
-        "directories": ["..."]
-      }
-    }
-  ]
-}
-
-Rules:
-- Generate 4-8 personas.
-- Each persona must represent a real buyer or channel for bulk B2B purchasing.
-- Personas and queries must stay anchored to the exact productName and productCategory.
-- Do NOT drift into adjacent product families. Example: if productName/category indicate casual hoodie/apparel, do not output uniform/workwear/formal channels unless explicitly present.
-- Query counts per persona:
-  - googleMaps: ${config.googleMapsCount}
-  - openWeb: ${config.openWebCount}
-  - directories: ${config.directoriesCount}
-- Queries must be location-aware for googleMaps/openWeb and industry/category-specific for directories.
-- Prefer commercially actionable queries likely to return real businesses.
-- Avoid generic words-only phrases like "buyers" or "businesses" without channel context.`;
-
-    try {
-      const text = await this.generateTextWithSystem(
-        systemPrompt,
-        userPrompt,
-        Math.min(this.systemMaxTokens, 1800),
-        this.queryTimeoutMs,
-      );
-
-      const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
-      const personas = Array.isArray(parsed.personas)
-        ? parsed.personas
-            .map((row, index) => {
-              const name = String(row.name ?? '').trim();
-              const businessType = String(row.businessType ?? '').trim();
-              const reasoning = String(row.reasoning ?? '').trim();
-              if (!name || !businessType || !reasoning) return null;
-
-              const queries = (row.queries ?? {}) as Record<string, unknown>;
-              const tempPersona: BuyerPersona = {
-                id: this.normalizePersonaId(String(row.id ?? ''), index),
-                name,
-                businessType,
-                reasoning,
-              };
-
-              return {
-                ...tempPersona,
-                googleMaps: this.normalize(
-                  (Array.isArray(queries.googleMaps) ? queries.googleMaps : [])
-                    .map(String)
-                    .map((q) =>
-                      this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, tempPersona, productName),
-                    ),
-                  config.googleMapsCount,
-                ).slice(0, config.googleMapsCount),
-                openWeb: this.normalize(
-                  (Array.isArray(queries.openWeb) ? queries.openWeb : [])
-                    .map(String)
-                    .map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, tempPersona, productName)),
-                  config.openWebCount,
-                ).slice(0, config.openWebCount),
-                directories: this.normalize(
-                  (Array.isArray(queries.directories) ? queries.directories : [])
-                    .map(String)
-                    .map((q) =>
-                      this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, tempPersona, productName),
-                    ),
-                  config.directoriesCount,
-                ).slice(0, config.directoriesCount),
-              };
-            })
-            .filter((row): row is BuyerPersona & PersonaQuerySet['queries'] => !!row)
-        : [];
-
-      if (!personas.length) {
-        return this.generatePersonaQuerySet(productName, productCategory, region, mode);
-      }
-
-      const refined = this.refinePersonas(personas, productName, productCategory);
-      const byId = new Map(personas.map((row) => [row.id, row] as const));
-
-      return refined.map((persona) => {
-        const seeded = byId.get(persona.id);
-        const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
-        return {
-          ...persona,
-          googleMaps: this.mergeAiWithFallback(
-            seeded?.googleMaps ?? [],
-            fallback.queries.googleMaps,
-            config.googleMapsCount,
-          ),
-          openWeb: this.mergeAiWithFallback(
-            seeded?.openWeb ?? [],
-            fallback.queries.openWeb,
-            config.openWebCount,
-          ),
-          directories: this.mergeAiWithFallback(
-            seeded?.directories ?? [],
-            fallback.queries.directories,
-            config.directoriesCount,
-          ),
-        };
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.error(`AI persona+query generation failed: ${message}`);
-      return this.generatePersonaQuerySet(productName, productCategory, region, mode);
-    }
+    return this.generatePersonaQuerySet(
+      productName,
+      productCategory,
+      region,
+      mode,
+      supplierCompanyName,
+    );
   }
 
   private keywordFallback(productName: string, maxQueries: number, preferredRegion?: string): TargetingSuggestion {
@@ -1150,6 +1047,40 @@ Rules:
     return out;
   }
 
+  private inferCategoryContext(productName: string, productCategory: string): string {
+    const cleanCategory = productCategory.trim();
+    const categoryWords = this.toCleanWords(cleanCategory).filter(
+      (word) => !['general', 'other', 'misc', 'miscellaneous', 'unknown', 'default', 'product'].includes(word),
+    );
+    if (categoryWords.length >= 2) {
+      return categoryWords.slice(0, 3).join(' ');
+    }
+
+    const productWords = this.toCleanWords(productName).filter(
+      (word) => !['model', 'series', 'edition', 'new'].includes(word),
+    );
+    if (categoryWords.length === 1 && productWords.length > 0) {
+      return this.dedupeWords([categoryWords[0], ...productWords.slice(0, 2)]).slice(0, 3).join(' ');
+    }
+
+    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    const anchor = productWords.slice(0, 2).join(' ').trim();
+    if (family === 'software') {
+      return `${anchor || 'business'} software solutions`;
+    }
+    if (family === 'services') {
+      return `${anchor || 'business'} services`;
+    }
+    if (family === 'apparel') {
+      return `${anchor || 'casual'} apparel`;
+    }
+    if (anchor) {
+      return anchor;
+    }
+
+    return cleanCategory || productName.trim() || 'b2b products';
+  }
+
   private extractCategoryAnchor(productName: string, productCategory: string): string {
     const fromCategory = this.toCleanWords(productCategory)
       .filter((w) => !['basic', 'general', 'other', 'misc', 'miscellaneous'].includes(w));
@@ -1272,8 +1203,166 @@ Rules:
     return refined;
   }
 
+  private categoryAnchorWords(productName: string, productCategory: string): string[] {
+    const stopWords = new Set([
+      'with',
+      'and',
+      'for',
+      'from',
+      'your',
+      'this',
+      'that',
+      'basic',
+      'general',
+      'product',
+      'products',
+      'solution',
+      'solutions',
+      'service',
+      'services',
+      'tools',
+      'tool',
+      'system',
+      'systems',
+      'platform',
+      'platforms',
+      'bundle',
+      'bundles',
+      'pack',
+      'packs',
+      'set',
+      'sets',
+    ]);
+
+    return this.dedupeWords(
+      this.toCleanWords(`${productName} ${productCategory}`).filter(
+        (word) => word.length > 3 && !stopWords.has(word),
+      ),
+    ).slice(0, 8);
+  }
+
+  private forbiddenDriftTerms(productName: string, productCategory: string): string[] {
+    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    if (family !== 'apparel') {
+      return [
+        'apparel',
+        'clothing',
+        'garment',
+        'fashion',
+        'streetwear',
+        'hoodie',
+        'uniform',
+        'workwear',
+      ];
+    }
+
+    if (!this.isUniformOrWorkwearProduct(productName, productCategory)) {
+      return ['uniform', 'workwear', 'formalwear', 'formal', 'industrial'];
+    }
+
+    return [];
+  }
+
+  private firstForbiddenDriftTerm(text: string, forbiddenTerms: string[]): string | null {
+    const normalized = text.toLowerCase();
+    for (const term of forbiddenTerms) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(normalized)) {
+        return term;
+      }
+    }
+    return null;
+  }
+
+  private assessPersonaAlignment(
+    personas: BuyerPersona[],
+    productName: string,
+    productCategory: string,
+  ): { valid: boolean; feedback: string[] } {
+    const feedback: string[] = [];
+    if (personas.length < 3) {
+      feedback.push('Generate at least 3 distinct personas with non-overlapping buyer channels.');
+    }
+
+    const forbiddenTerms = this.forbiddenDriftTerms(productName, productCategory);
+    const anchors = this.categoryAnchorWords(productName, productCategory);
+
+    let anchoredCount = 0;
+    let genericCount = 0;
+
+    personas.forEach((persona, index) => {
+      const text = `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
+      const driftTerm = this.firstForbiddenDriftTerm(text, forbiddenTerms);
+      if (driftTerm) {
+        feedback.push(
+          `Persona ${index + 1} drifts from product context via "${driftTerm}". Remove off-category channels.`,
+        );
+      }
+      if (anchors.length > 0 && this.containsAny(text, anchors)) {
+        anchoredCount += 1;
+      }
+      if (this.isGenericBusinessType(persona.businessType)) {
+        genericCount += 1;
+      }
+    });
+
+    if (anchors.length > 0 && anchoredCount < Math.max(2, Math.ceil(personas.length / 3))) {
+      feedback.push('Persona business types do not reference enough product/category anchor terms.');
+    }
+    if (genericCount > Math.floor(personas.length / 2)) {
+      feedback.push('Too many personas have generic businessType labels; make each channel specific.');
+    }
+
+    return {
+      valid: feedback.length === 0,
+      feedback: feedback.slice(0, 8),
+    };
+  }
+
+  private assessPersonaQueryAlignment(
+    rows: Array<BuyerPersona & PersonaQuerySet['queries']>,
+    productName: string,
+    productCategory: string,
+    config: QueryGenerationConfig,
+  ): { valid: boolean; feedback: string[] } {
+    const feedback: string[] = [];
+    const forbiddenTerms = this.forbiddenDriftTerms(productName, productCategory);
+
+    rows.forEach((row, personaIndex) => {
+      if (row.googleMaps.length < config.googleMapsCount) {
+        feedback.push(`Persona ${personaIndex + 1} is missing googleMaps queries.`);
+      }
+      if (row.openWeb.length < config.openWebCount) {
+        feedback.push(`Persona ${personaIndex + 1} is missing openWeb queries.`);
+      }
+      if (row.directories.length < config.directoriesCount) {
+        feedback.push(`Persona ${personaIndex + 1} is missing directories queries.`);
+      }
+
+      const allQueries = [...row.googleMaps, ...row.openWeb, ...row.directories];
+      allQueries.forEach((query, queryIndex) => {
+        const driftTerm = this.firstForbiddenDriftTerm(query, forbiddenTerms);
+        if (driftTerm) {
+          feedback.push(
+            `Persona ${personaIndex + 1} query ${queryIndex + 1} drifts via "${driftTerm}" and must be replaced.`,
+          );
+        }
+      });
+    });
+
+    return {
+      valid: feedback.length === 0,
+      feedback: feedback.slice(0, 10),
+    };
+  }
+
+  private buildRetryGuidance(feedback: string[]): string {
+    if (!feedback.length) return '';
+    return `\n\nPrevious attempt issues to fix:\n- ${feedback.join('\n- ')}\nRegenerate from scratch and correct every issue.`;
+  }
+
   private fallbackBuyerPersonas(productName: string, productCategory: string): BuyerPersona[] {
-    const category = productCategory.trim() || productName.trim();
+    const category = this.inferCategoryContext(productName, productCategory);
     const family = this.detectProductFamily(`${productName} ${productCategory}`);
     if (family === 'apparel') {
       const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
@@ -1526,10 +1615,16 @@ Rules:
     };
   }
 
-  async reasonBuyerPersonas(productName: string, productCategory: string, region: string): Promise<BuyerPersona[]> {
+  async reasonBuyerPersonas(
+    productName: string,
+    productCategory: string,
+    region: string,
+    supplierCompanyName?: string,
+  ): Promise<BuyerPersona[]> {
     const normalizedProductName = productName.trim();
-    const normalizedProductCategory = productCategory.trim();
+    const normalizedProductCategory = this.inferCategoryContext(normalizedProductName, productCategory);
     const normalizedRegion = region.trim();
+    const normalizedSupplierCompanyName = supplierCompanyName?.trim() || 'unknown supplier';
     const fallbackRefined = () =>
       this.refinePersonas(
         this.fallbackBuyerPersonas(normalizedProductName, normalizedProductCategory),
@@ -1545,6 +1640,7 @@ Rules:
       normalizedProductName,
       normalizedProductCategory,
       normalizedRegion,
+      normalizedSupplierCompanyName,
     );
     const cached = this.getCachedPersonas(cacheKey);
     if (cached) return cached;
@@ -1579,11 +1675,13 @@ Critical constraints:
 
 Return ONLY valid JSON.`;
 
-    const userPrompt = `Generate ${targetPersonaCount} distinct wholesale buyer personas.
+    const baseUserPrompt = `Generate ${targetPersonaCount} distinct wholesale buyer personas.
 
 Product: ${normalizedProductName}
 Product Category: ${normalizedProductCategory}
+Inferred Category Context: ${this.inferCategoryContext(normalizedProductName, normalizedProductCategory)}
 Target Region: ${normalizedRegion}
+  Supplier Company: ${normalizedSupplierCompanyName}
 Price tier: unknown
 Minimum order quantity: unknown
 
@@ -1621,35 +1719,56 @@ Return JSON exactly:
 
     const pending = (async (): Promise<BuyerPersona[]> => {
       try {
-        const text = await this.generateTextWithSystem(
-          systemPrompt,
-          userPrompt,
-          1300,
-          this.personaTimeoutMs,
-          this.personaRetryMaxAttempts,
-        );
-        const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
-        const personas = Array.isArray(parsed.personas)
-          ? parsed.personas
-              .map((item, index) => {
-                const name = String(item.name ?? '').trim();
-                const businessType = String(item.businessType ?? '').trim();
-                const reasoning = String(item.reasoning ?? '').trim();
-                if (!name || !businessType || !reasoning) return null;
-                return {
-                  id: this.normalizePersonaId(String(item.id ?? ''), index),
-                  name,
-                  businessType,
-                  reasoning,
-                } satisfies BuyerPersona;
-              })
-              .filter((item): item is BuyerPersona => !!item)
-          : [];
+        let retryGuidance = '';
 
-        const refined = this.refinePersonas(personas, normalizedProductName, normalizedProductCategory);
-        const output = refined.length >= 2 ? refined.slice(0, 12) : fallbackRefined();
-        this.setCachedPersonas(cacheKey, output);
-        return output;
+        for (let attempt = 1; attempt <= this.generationAlignmentMaxAttempts; attempt += 1) {
+          const text = await this.generateTextWithSystem(
+            systemPrompt,
+            `${baseUserPrompt}${retryGuidance}`,
+            1300,
+            this.personaTimeoutMs,
+            this.personaRetryMaxAttempts,
+          );
+          const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+          const personas = Array.isArray(parsed.personas)
+            ? parsed.personas
+                .map((item, index) => {
+                  const name = String(item.name ?? '').trim();
+                  const businessType = String(item.businessType ?? '').trim();
+                  const reasoning = String(item.reasoning ?? '').trim();
+                  if (!name || !businessType || !reasoning) return null;
+                  return {
+                    id: this.normalizePersonaId(String(item.id ?? ''), index),
+                    name,
+                    businessType,
+                    reasoning,
+                  } satisfies BuyerPersona;
+                })
+                .filter((item): item is BuyerPersona => !!item)
+            : [];
+
+          const refined = this.refinePersonas(personas, normalizedProductName, normalizedProductCategory);
+          const capped = refined.slice(0, 12);
+          const assessment = this.assessPersonaAlignment(
+            capped,
+            normalizedProductName,
+            normalizedProductCategory,
+          );
+
+          if (capped.length >= 2 && assessment.valid) {
+            this.setCachedPersonas(cacheKey, capped);
+            return capped;
+          }
+
+          retryGuidance = this.buildRetryGuidance(assessment.feedback);
+          this.logger.warn(
+            `Persona alignment failed on attempt ${attempt}/${this.generationAlignmentMaxAttempts}; retrying with corrective guidance.`,
+          );
+        }
+
+        const fallback = fallbackRefined();
+        this.setCachedPersonas(cacheKey, fallback, 30_000);
+        return fallback;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const messageLower = message.toLowerCase();
@@ -1688,8 +1807,11 @@ Return JSON exactly:
     region: string,
     personas: BuyerPersona[],
     mode: QueryGenerationMode = 'standard',
+    supplierCompanyName?: string,
   ): Promise<PersonaQuerySet[]> {
     const config = this.resolveQueryGenerationConfig(mode);
+    const normalizedCategory = this.inferCategoryContext(productName, productCategory);
+    const supplierContext = supplierCompanyName?.trim() || 'unknown supplier';
     if (!personas.length) {
       return [];
     }
@@ -1721,9 +1843,10 @@ Grounding and drift prevention:
 
 Return ONLY valid JSON. No preamble, no markdown.`;
 
-    const userPrompt = `Product: ${productName}
-Product Category: ${productCategory}
+    const baseUserPrompt = `Product: ${productName}
+Product Category: ${normalizedCategory}
 Region: ${region}
+  Supplier Company: ${supplierContext}
 Personas: ${JSON.stringify(personas)}
 
 Generate search queries for each persona across all three source types.
@@ -1743,55 +1866,89 @@ Return JSON:
 }`;
 
     try {
-      const text = await this.generateTextWithSystem(
-        systemPrompt,
-        userPrompt,
-        1600,
-        this.queryTimeoutMs,
-      );
-      const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
-      const byId = new Map<string, Record<string, unknown>>();
-      for (const row of parsed.personas ?? []) {
-        const id = String(row.id ?? '').trim().toLowerCase();
-        if (!id) continue;
-        byId.set(id, row);
+      let retryGuidance = '';
+
+      for (let attempt = 1; attempt <= this.generationAlignmentMaxAttempts; attempt += 1) {
+        const text = await this.generateTextWithSystem(
+          systemPrompt,
+          `${baseUserPrompt}${retryGuidance}`,
+          1600,
+          this.queryTimeoutMs,
+        );
+        const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const row of parsed.personas ?? []) {
+          const id = String(row.id ?? '').trim().toLowerCase();
+          if (!id) continue;
+          byId.set(id, row);
+        }
+
+        const candidate = personas.map((persona) => {
+          const row = byId.get(persona.id.toLowerCase());
+          const rawQueries = (row?.queries ?? {}) as Record<string, unknown>;
+          const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
+
+          const googleMaps = this.normalize(
+            [
+              ...((Array.isArray(rawQueries.googleMaps) ? rawQueries.googleMaps : []).map(String)),
+            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
+            config.googleMapsCount,
+          );
+
+          const openWeb = this.normalize(
+            [
+              ...((Array.isArray(rawQueries.openWeb) ? rawQueries.openWeb : []).map(String)),
+            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
+            config.openWebCount,
+          );
+
+          const directories = this.normalize(
+            [
+              ...((Array.isArray(rawQueries.directories) ? rawQueries.directories : []).map(String)),
+            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
+            config.directoriesCount,
+          );
+
+          return {
+            ...persona,
+            googleMaps: this.mergeAiWithFallback(
+              googleMaps,
+              fallback.queries.googleMaps,
+              config.googleMapsCount,
+            ),
+            openWeb: this.mergeAiWithFallback(openWeb, fallback.queries.openWeb, config.openWebCount),
+            directories: this.mergeAiWithFallback(
+              directories,
+              fallback.queries.directories,
+              config.directoriesCount,
+            ),
+          };
+        });
+
+        const assessment = this.assessPersonaQueryAlignment(
+          candidate,
+          productName,
+          normalizedCategory,
+          config,
+        );
+        if (assessment.valid) {
+          return candidate.map((row) => ({
+            id: row.id,
+            queries: {
+              googleMaps: row.googleMaps,
+              openWeb: row.openWeb,
+              directories: row.directories,
+            },
+          }));
+        }
+
+        this.logger.warn(
+          `Query generation alignment failed on attempt ${attempt}/${this.generationAlignmentMaxAttempts}; retrying with corrective guidance.`,
+        );
+        retryGuidance = this.buildRetryGuidance(assessment.feedback);
       }
 
-      return personas.map((persona) => {
-        const row = byId.get(persona.id.toLowerCase());
-        const rawQueries = (row?.queries ?? {}) as Record<string, unknown>;
-        const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
-
-        const googleMaps = this.normalize(
-          [
-            ...((Array.isArray(rawQueries.googleMaps) ? rawQueries.googleMaps : []).map(String)),
-          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
-          config.googleMapsCount,
-        );
-
-        const openWeb = this.normalize(
-          [
-            ...((Array.isArray(rawQueries.openWeb) ? rawQueries.openWeb : []).map(String)),
-          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
-          config.openWebCount,
-        );
-
-        const directories = this.normalize(
-          [
-            ...((Array.isArray(rawQueries.directories) ? rawQueries.directories : []).map(String)),
-          ].map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
-          config.directoriesCount,
-        );
-
-        return {
-          id: persona.id,
-          queries: {
-            googleMaps: this.mergeAiWithFallback(googleMaps, fallback.queries.googleMaps, config.googleMapsCount),
-            openWeb: this.mergeAiWithFallback(openWeb, fallback.queries.openWeb, config.openWebCount),
-            directories: this.mergeAiWithFallback(directories, fallback.queries.directories, config.directoriesCount),
-          },
-        };
-      });
+      throw new Error('Unable to align generated queries with product context after retry loop.');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`AI query generation failed: ${message}`);
@@ -1804,9 +1961,17 @@ Return JSON:
     productCategory: string,
     region: string,
     mode: QueryGenerationMode = 'standard',
+    supplierCompanyName?: string,
   ): Promise<Array<BuyerPersona & PersonaQuerySet['queries']>> {
-    const personas = await this.reasonBuyerPersonas(productName, productCategory, region);
-    const querySets = await this.generateQueriesForPersonas(productName, productCategory, region, personas, mode);
+    const personas = await this.reasonBuyerPersonas(productName, productCategory, region, supplierCompanyName);
+    const querySets = await this.generateQueriesForPersonas(
+      productName,
+      productCategory,
+      region,
+      personas,
+      mode,
+      supplierCompanyName,
+    );
     const queryById = new Map(querySets.map((row) => [row.id, row.queries] as const));
 
     return personas.map((persona) => {
@@ -2137,25 +2302,85 @@ Return JSON:
     return result ?? this.fallbackEnrichmentResult(this.normalizeEnrichmentInput(raw), profile, 'Enrichment failed: no result.', 'enrichment_error');
   }
 
-  private ensureComplianceFooter(body: string, compliance: EmailComplianceProfile): string {
-    const hasSenderEmail = body.toLowerCase().includes(compliance.senderEmail.toLowerCase());
-    const hasAddress = body.toLowerCase().includes(compliance.postalAddress.toLowerCase());
-    const hasUnsub = /unsubscribe|opt\s*out|stop\s+receiving/i.test(body);
+  private deriveTemplateFields(lead: EmailDraftInput): {
+    specificCategory: string;
+    supplierName: string;
+    reasons: [string, string, string];
+  } {
+    const specificCategory =
+      lead.industry?.trim() ||
+      lead.summary?.trim().split(/[.\n]/, 1)[0]?.trim() ||
+      'your market segment';
 
-    if (hasSenderEmail && hasAddress && hasUnsub) {
-      return body;
-    }
+    const productName = lead.productName?.trim() || 'this product line';
+    const reason1 = `You already operate in ${specificCategory}, and ${productName} aligns with your current buying profile.`;
+    const reason2 = lead.location?.trim()
+      ? `Strong buyer interest has been observed in ${lead.location.trim()} for this category.`
+      : `The category has consistent wholesale demand with repeat order potential.`;
+    const reason3 = `Flexible MOQs with reliable lead times from our supplier network support easier planning.`;
 
-    const footer = [
+    return {
+      specificCategory,
+      supplierName: 'our supplier network',
+      reasons: [reason1, reason2, reason3],
+    };
+  }
+
+  private renderTemplateDraft(
+    lead: EmailDraftInput,
+    compliance: EmailComplianceProfile,
+    fields: { specificCategory: string; supplierName: string; reasons: [string, string, string] },
+  ): EmailDraftOutput {
+    const targetCompany = lead.companyName.trim();
+    const productName = lead.productName?.trim() || 'this line';
+    const subject = `Sourced This for ${targetCompany} Specifically`;
+    const unsubscribeInstruction =
+      compliance.unsubscribeText?.trim() ||
+      `To unsubscribe from future emails, click here: ${compliance.unsubscribeUrl || compliance.website}.`;
+
+    const body = [
+      `Hi Team at ${targetCompany},`,
       '',
-      '--',
+      `I'll keep this brief -- I noticed ${targetCompany} specializes in ${fields.specificCategory}, and I sourced something I think is worth 60 seconds of your time.`,
+      '',
+      `${productName} from ${fields.supplierName} is currently available through ${compliance.companyName}, and it fits your profile for a few reasons:`,
+      '',
+      `-> ${fields.reasons[0]}`,
+      `-> ${fields.reasons[1]}`,
+      `-> ${fields.reasons[2]}`,
+      '',
+      'We operate as a one-stop wholesale marketplace -- think Amazon, but built for B2B buyers. Hundreds of suppliers, one account, one relationship.',
+      '',
+      "Take a look at our full catalogue when you have a moment -- there's a good chance more than one line will be relevant to your buying cycle.",
+      '',
+      `[View Full Catalogue -> ${compliance.catalogueUrl}]`,
+      '',
+      "Pricing details are available on request -- just book a quick 15-minute call and I'll walk you through everything, including any current deals on this line.",
+      '',
+      `[Book a Call -> ${compliance.bookCallUrl}]`,
+      '',
+      'Looking forward to connecting.',
+      '',
       `${compliance.senderName}`,
-      `Email: ${compliance.senderEmail}`,
-      `Address: ${compliance.postalAddress}`,
-      `${compliance.unsubscribeText}`,
+      `${compliance.senderTitle}`,
+      `${compliance.companyName}`,
+      `${compliance.postalAddress}`,
+      `${compliance.phone} | ${compliance.senderEmail}`,
+      `${compliance.website}`,
+      '',
+      '---',
+      '',
+      `This commercial electronic message was sent in accordance with Canada's Anti-Spam Legislation (CASL). It was directed to ${targetCompany} based on your publicly available business information and the relevance of our products to your industry.`,
+      '',
+      unsubscribeInstruction,
     ].join('\n');
 
-    return `${body.trim()}\n${footer}`;
+    return {
+      leadId: lead.leadId,
+      subject,
+      body,
+      recipients: lead.emails,
+    };
   }
 
   async generateEmailDraftsBatch(
@@ -2164,17 +2389,7 @@ Return JSON:
   ): Promise<EmailDraftOutput[]> {
     if (!inputs.length) return [];
 
-    const fallback = inputs.map((lead) => {
-      const product = lead.productName?.trim() || 'your offering';
-      const summary = lead.summary?.trim() || `I thought ${product} could be relevant to ${lead.companyName}.`;
-      const baseBody = `Hi ${lead.companyName} team,\n\n${summary}\n\nIf helpful, I can share a brief overview and next steps in a short follow-up.\n\nBest,\n${compliance.senderName}`;
-      return {
-        leadId: lead.leadId,
-        subject: `${product} for ${lead.companyName}`,
-        body: this.ensureComplianceFooter(baseBody, compliance),
-        recipients: lead.emails,
-      } satisfies EmailDraftOutput;
-    });
+    const fallback = inputs.map((lead) => this.renderTemplateDraft(lead, compliance, this.deriveTemplateFields(lead)));
 
     if (!this.client) {
       return fallback;
@@ -2187,41 +2402,19 @@ Return JSON:
       })
       .join('\n');
 
-    const userPrompt = `You are a senior wholesale sales rep writing direct outreach to prospective buyers.
-Write like a human: concise, specific, and free of filler phrases.
+    const userPrompt = `You are preparing fields to fill a fixed outbound email template.
+Return ONLY valid JSON in this exact shape:
+{"items":[{"leadId":"...","specificCategory":"...","supplierName":"...","reason1":"...","reason2":"...","reason3":"..."}]}
 
-Create compliant wholesale outreach drafts for each lead and return ONLY valid JSON.
-
-Required JSON format:
-{"items":[{"leadId":"...","subject":"...","body":"..."}]}
-
-Requirements:
+Rules:
 - Return exactly ${inputs.length} items, one per leadId in the same order.
-- Use concise wholesale-sales language, not SaaS language.
-- Assume this is cold outreach unless lead context clearly implies follow-up/re-engagement.
-- Ground each draft in the exact lead context and product; do not use generic templates when context is available.
-- Mention one concrete context detail from the lead when available (industry, summary, or location).
-- Avoid making claims that are not present in the input.
-- Do NOT open with "I hope this finds you well", "I wanted to reach out", or variants.
-- Do NOT mention SaaS terms like free trial, per seat, onboarding.
-- Where relevant, use trade-aware language such as retailer margin, case-pack efficiency, distributor pull-through, or sell-through rates.
-- If context is unknown, keep it category-relevant and do not invent company-specific facts.
-- Produce three internal subject options for each lead:
-  (a) curiosity, (b) direct value, (c) personalized signal.
-  Then choose the strongest one and output only that as "subject".
-- Do an internal one-line self-critique of the draft and improve the weakest line before final output.
-- In each body include clear sender identity and contact details for compliance:
-  senderName=${compliance.senderName}
-  senderEmail=${compliance.senderEmail}
-  postalAddress=${compliance.postalAddress}
-  unsubscribeText=${compliance.unsubscribeText}
-- Ensure there is an unsubscribe mechanism sentence in each body.
-- Do not invent facts not present in input context.
-
-Body style:
-- Keep each body roughly 90-170 words.
-- Use short paragraphs and clear call-to-action.
-- Include a brief P.S. line only when it adds concrete value.
+- Keep every reason factual and grounded in provided lead context.
+- Do not invent numbers, guarantees, certifications, or named customers.
+- If context is sparse, keep statements generic but relevant to wholesale buying.
+- specificCategory should be a concise category/market phrase.
+- supplierName should be concise and professional.
+- reason1/2/3 each one sentence.
+- Output JSON only with no markdown.
 
 Leads:
 ${leadBlock}`;
@@ -2241,16 +2434,20 @@ ${leadBlock}`;
         byId.set(leadId, row);
       }
 
-      return inputs.map((lead, idx) => {
+      return inputs.map((lead) => {
         const row = byId.get(lead.leadId) ?? {};
-        const subject = String(row.subject ?? fallback[idx].subject).trim() || fallback[idx].subject;
-        const bodyRaw = String(row.body ?? fallback[idx].body).trim() || fallback[idx].body;
-        return {
-          leadId: lead.leadId,
-          subject,
-          body: this.ensureComplianceFooter(bodyRaw, compliance),
-          recipients: lead.emails,
-        };
+        const fallbackFields = this.deriveTemplateFields(lead);
+        const specificCategory = String(row.specificCategory ?? fallbackFields.specificCategory).trim() || fallbackFields.specificCategory;
+        const supplierName = String(row.supplierName ?? fallbackFields.supplierName).trim() || fallbackFields.supplierName;
+        const reason1 = String(row.reason1 ?? fallbackFields.reasons[0]).trim() || fallbackFields.reasons[0];
+        const reason2 = String(row.reason2 ?? fallbackFields.reasons[1]).trim() || fallbackFields.reasons[1];
+        const reason3 = String(row.reason3 ?? fallbackFields.reasons[2]).trim() || fallbackFields.reasons[2];
+
+        return this.renderTemplateDraft(lead, compliance, {
+          specificCategory,
+          supplierName,
+          reasons: [reason1, reason2, reason3],
+        });
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

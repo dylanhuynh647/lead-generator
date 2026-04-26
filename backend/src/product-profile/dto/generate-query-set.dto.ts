@@ -16,6 +16,11 @@ export class GenerateQuerySetDto {
   region: string;
 
   @IsOptional()
+  @IsString()
+  @MinLength(1)
+  supplierCompanyName?: string;
+
+  @IsOptional()
   @IsUUID()
   productProfileId?: string;
 

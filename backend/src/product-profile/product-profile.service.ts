@@ -473,6 +473,7 @@ export class ProductProfileService {
   async generateQuerySet(dto: GenerateQuerySetDto) {
     const region = dto.region.trim();
     const mode = this.resolveGenerationMode(dto.generationMode);
+    const supplierCompanyName = dto.supplierCompanyName?.trim() || undefined;
     const profile = await this.resolveProfileForQuerySet(dto);
 
     const generated = await this.ai.generatePersonasAndQueries(
@@ -480,6 +481,7 @@ export class ProductProfileService {
       profile.productCategory ?? dto.productCategory,
       region,
       mode,
+      supplierCompanyName,
     );
 
     return this.persistGeneratedQuerySet(profile, region, generated);
@@ -487,16 +489,19 @@ export class ProductProfileService {
 
   async reasonQuerySetPersonas(dto: GenerateQuerySetDto) {
     const region = dto.region.trim();
+    const supplierCompanyName = dto.supplierCompanyName?.trim() || undefined;
     const personas = await this.ai.reasonBuyerPersonas(
       dto.productName.trim(),
       dto.productCategory.trim(),
       region,
+      supplierCompanyName,
     );
 
     return {
       productName: dto.productName.trim(),
       productCategory: dto.productCategory.trim(),
       region,
+      supplierCompanyName: supplierCompanyName ?? null,
       generationMode: this.resolveGenerationMode(dto.generationMode),
       personas,
     };
@@ -505,6 +510,7 @@ export class ProductProfileService {
   async generateQuerySetFromPersonas(dto: GenerateQuerySetFromPersonasDto) {
     const region = dto.region.trim();
     const mode = this.resolveGenerationMode(dto.generationMode);
+    const supplierCompanyName = dto.supplierCompanyName?.trim() || undefined;
     const profile = await this.resolveProfileForQuerySet(dto);
 
     const personas = dto.personas.map((row, index) => ({
@@ -520,6 +526,7 @@ export class ProductProfileService {
       region,
       personas,
       mode,
+      supplierCompanyName,
     );
     const byId = new Map(querySets.map((row) => [row.id, row.queries] as const));
     const generated = personas.map((persona) => {

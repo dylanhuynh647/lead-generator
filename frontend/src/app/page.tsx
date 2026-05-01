@@ -1,22 +1,8 @@
 import { apiGet } from "@/lib/api";
+import { getLists, type ListSummary } from "@/lib/lists-api";
 import DatabaseRefreshControls from "./database-refresh-controls";
 import GenerateLeadsForm from "./generate-leads-form";
-import LeadsTable from "./leads-table";
-import ProcessHealthPanel, { type ProcessHealth } from "./process-health-panel";
-
-type Lead = {
-  id: string;
-  companyName: string;
-  productName: string | null;
-  domain: string | null;
-  emails: string[];
-  contactUrl: string | null;
-  status: string;
-  score: number | null;
-  summary: string | null;
-  industry: string | null;
-  location: string | null;
-};
+import LeadsTable, { type Lead } from "./leads-table";
 
 async function loadLeads(): Promise<Lead[]> {
   try {
@@ -26,17 +12,16 @@ async function loadLeads(): Promise<Lead[]> {
   }
 }
 
-async function loadProcessHealth(): Promise<ProcessHealth | null> {
+async function loadLists(): Promise<ListSummary[]> {
   try {
-    return await apiGet<ProcessHealth>("/health/process");
+    return await getLists();
   } catch {
-    return null;
+    return [];
   }
 }
 
 export default async function Home() {
-  const leads = await loadLeads();
-  const processHealth = await loadProcessHealth();
+  const [leads, lists] = await Promise.all([loadLeads(), loadLists()]);
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-6 sm:px-6 lg:px-8">
@@ -67,13 +52,11 @@ export default async function Home() {
 
       <GenerateLeadsForm />
 
-      <ProcessHealthPanel initialHealth={processHealth} />
-
       <div className="flex justify-end">
         <DatabaseRefreshControls />
       </div>
 
-      <LeadsTable leads={leads} />
+      <LeadsTable leads={leads} lists={lists} />
     </main>
   );
 }

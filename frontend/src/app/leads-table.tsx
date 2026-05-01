@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiPost } from "@/lib/api";
+import AddToListModal from "@/components/add-to-list-modal";
+import ModernDropdown from "@/components/modern-dropdown";
+import { getList, type ListSummary } from "@/lib/lists-api";
 import ProgressOverlay from "./progress-overlay";
 
-type Lead = {
+export type Lead = {
   id: string;
   companyName: string;
   productName: string | null;
@@ -209,8 +212,28 @@ function PendingIcon() {
   );
 }
 
-export default function LeadsTable({ leads }: { leads: Lead[] }) {
+function FilterIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M2.75 4.25A1.25 1.25 0 0 1 4 3h12a1.25 1.25 0 0 1 .96 2.05L12 10.86v4.39a.75.75 0 0 1-1.22.58l-2-1.6a.75.75 0 0 1-.28-.58v-2.8L3.04 5.05a1.25 1.25 0 0 1-.29-1.35Z" />
+    </svg>
+  );
+}
+
+type LeadsTableProps = {
+  leads: Lead[];
+  lists: ListSummary[];
+};
+
+export default function LeadsTable({ leads, lists }: LeadsTableProps) {
+  const [allLeads, setAllLeads] = useState<Lead[]>(leads);
   const [tableLeads, setTableLeads] = useState<Lead[]>(leads);
+  const [selectedListId, setSelectedListId] = useState("");
+  const [listLeadsById, setListLeadsById] = useState<Record<string, Lead[]>>({});
+  const [listLoadingId, setListLoadingId] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
+  const [showAddToListModal, setShowAddToListModal] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
   const [selectedBands, setSelectedBands] = useState<number[]>([]);
   const [companyQuery, setCompanyQuery] = useState("");
@@ -231,6 +254,21 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
   const [recipientInput, setRecipientInput] = useState("");
   const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null);
   const pageSize = 8;
+  const selectedListIdRef = useRef(selectedListId);
+
+  useEffect(() => {
+    selectedListIdRef.current = selectedListId;
+  }, [selectedListId]);
+
+  const listOptions = useMemo(() => {
+    return [
+      { value: "", label: `All leads (${allLeads.length})` },
+      ...lists.map((list) => ({
+        value: list.id,
+        label: `${list.name} (${list.itemCount} leads)`,
+      })),
+    ];
+  }, [allLeads.length, lists]);
 
   const productOptions = useMemo(() => {
     return Array.from(new Set(tableLeads.map((lead) => lead.productName ?? "Unassigned"))).sort((a, b) =>
@@ -312,8 +350,16 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
   }, [draftLead, draftsByLeadId]);
 
   useEffect(() => {
-    setTableLeads(leads);
+    setAllLeads(leads);
+    if (!selectedListIdRef.current) {
+      setTableLeads(leads);
+    }
   }, [leads]);
+
+  useEffect(() => {
+    if (selectedListId) return;
+    setTableLeads(allLeads);
+  }, [allLeads, selectedListId]);
 
   useEffect(() => {
     setSelectedLeadIds((prev) => prev.filter((id) => tableLeads.some((lead) => lead.id === id)));
@@ -357,6 +403,70 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
       },
     }));
   }, [draftLead, draftsByLeadId, workingDraftsByLeadId]);
+
+  async function handleListChange(nextListId: string) {
+    if (nextListId === selectedListId) return;
+
+    const previousListId = selectedListId;
+    setSelectedListId(nextListId);
+    selectedListIdRef.current = nextListId;
+    setSelectedLeadIds([]);
+    setCurrentPage(1);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+    setListError(null);
+
+    if (!nextListId) {
+      setListLoadingId(null);
+      setTableLeads(allLeads);
+      return;
+    }
+
+    const cached = listLeadsById[nextListId];
+    if (cached) {
+      setListLoadingId(null);
+      setTableLeads(cached);
+      return;
+    }
+
+    setListLoadingId(nextListId);
+
+    try {
+      const data = await getList(nextListId);
+      const normalizedLeads = data.items.map((item) => item.lead as Lead);
+      setListLeadsById((current) => ({
+        ...current,
+        [nextListId]: normalizedLeads,
+      }));
+
+      if (selectedListIdRef.current === nextListId) {
+        setTableLeads(normalizedLeads);
+      }
+    } catch (err) {
+      if (selectedListIdRef.current === nextListId) {
+        setSelectedListId(previousListId);
+        selectedListIdRef.current = previousListId;
+        setTableLeads(previousListId ? listLeadsById[previousListId] ?? allLeads : allLeads);
+        setListError(err instanceof Error ? err.message : "Failed to load list view");
+      }
+    } finally {
+      if (selectedListIdRef.current === nextListId) {
+        setListLoadingId(null);
+      }
+    }
+  }
+
+  function updateLeadCollections(mutator: (lead: Lead) => Lead | null) {
+    setAllLeads((current) => current.map(mutator).filter((lead): lead is Lead => lead !== null));
+    setTableLeads((current) => current.map(mutator).filter((lead): lead is Lead => lead !== null));
+    setListLeadsById((current) => {
+      const next: Record<string, Lead[]> = {};
+      for (const [listId, leadsForList] of Object.entries(current)) {
+        next[listId] = leadsForList.map(mutator).filter((lead): lead is Lead => lead !== null);
+      }
+      return next;
+    });
+  }
 
   function closeDraftModal() {
     setDraftLead(null);
@@ -533,11 +643,41 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
         action,
       });
 
+      const selectedIds = new Set(selectedLeadIds);
       if (action === "delete") {
-        setTableLeads((current) => current.filter((lead) => !selectedLeadSet.has(lead.id)));
+        updateLeadCollections((lead) => (selectedIds.has(lead.id) ? null : lead));
+      } else if (action === "approve") {
+        updateLeadCollections((lead) =>
+          selectedIds.has(lead.id)
+            ? {
+                ...lead,
+                status: "approved",
+              }
+            : lead,
+        );
+      } else {
+        updateLeadCollections((lead) =>
+          selectedIds.has(lead.id)
+            ? {
+                ...lead,
+                status: "rejected",
+              }
+            : lead,
+        );
+      }
+
+      if (action === "delete") {
         if (draftLead && selectedLeadSet.has(draftLead.id)) {
           closeDraftModal();
         }
+        setBulkActionNotice(`Deleted ${selectedLeadIds.length} selected leads.`);
+      } else if (action === "approve") {
+        setBulkActionNotice(`Approved ${selectedLeadIds.length} selected leads.`);
+      } else {
+        setBulkActionNotice(`Denied ${selectedLeadIds.length} selected leads.`);
+      }
+
+      if (action === "delete") {
         setDraftsByLeadId((current) => {
           const next: Record<string, EmailDraft> = { ...current };
           for (const id of selectedLeadIds) {
@@ -552,31 +692,6 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
           }
           return next;
         });
-        setBulkActionNotice(`Deleted ${selectedLeadIds.length} selected leads.`);
-      } else if (action === "approve") {
-        setTableLeads((current) =>
-          current.map((lead) =>
-            selectedLeadSet.has(lead.id)
-              ? {
-                  ...lead,
-                  status: "approved",
-                }
-              : lead,
-          ),
-        );
-        setBulkActionNotice(`Approved ${selectedLeadIds.length} selected leads.`);
-      } else {
-        setTableLeads((current) =>
-          current.map((lead) =>
-            selectedLeadSet.has(lead.id)
-              ? {
-                  ...lead,
-                  status: "rejected",
-                }
-              : lead,
-          ),
-        );
-        setBulkActionNotice(`Denied ${selectedLeadIds.length} selected leads.`);
       }
 
       setSelectedLeadIds([]);
@@ -618,6 +733,8 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
     emailProgressStage === "regenerating"
       ? "Regenerating email draft"
       : "Generating email draft";
+  const activeFilterCount =
+    selectedProducts.length + selectedBands.length + (companyQuery.trim() ? 1 : 0) + (selectedListId ? 1 : 0);
 
   return (
     <section className="overflow-hidden rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.88)] shadow-[0_24px_90px_rgba(3,8,20,0.32)]">
@@ -639,6 +756,16 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
             </span>
             <button
               type="button"
+              onClick={() => setFiltersExpanded((current) => !current)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-white/80 transition hover:bg-white/10"
+              aria-expanded={filtersExpanded}
+              aria-label="Toggle filters"
+            >
+              <FilterIcon />
+              Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            </button>
+            <button
+              type="button"
               onClick={clearFilters}
               className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.1)] px-3 py-1 text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.18)]"
             >
@@ -647,71 +774,104 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
           </div>
         </div>
 
-        <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
-          <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              Search by company name
-            </span>
-            <input
-              value={companyQuery}
-              onChange={(event) => setCompanyQuery(event.target.value)}
-              placeholder="Type a company name"
-              className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
-            />
-          </label>
+        {filtersExpanded ? (
+          <>
+            <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-end">
+              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Inventory view
+                </span>
+                <div className="mt-2">
+                  <ModernDropdown
+                    value={selectedListId}
+                    onChange={(value) => {
+                      void handleListChange(value);
+                    }}
+                    options={listOptions}
+                    ariaLabel="Select lead inventory view"
+                  />
+                </div>
+              </label>
 
-          <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              Product
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {productOptions.map((product) => {
-                const active = selectedProducts.includes(product);
-                return (
-                  <button
-                    key={product}
-                    type="button"
-                    onClick={() => toggleValue(product, selectedProducts, setSelectedProducts)}
-                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                      active
-                        ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
-                        : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
-                    }`}
-                    aria-pressed={active}
-                  >
-                    {product}
-                  </button>
-                );
-              })}
+              <div className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.58)] px-4 py-3 text-xs text-white/65">
+                <p className="uppercase tracking-[0.22em] text-white/45">View status</p>
+                <p className="mt-2 text-white/75">
+                  {listLoadingId
+                    ? "Loading selected list..."
+                    : listError
+                      ? listError
+                      : "Switch between the full inventory and any saved list."}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              AI score
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {scoreBands.map((band) => {
-                const active = selectedBands.includes(band);
-                return (
-                  <button
-                    key={band}
-                    type="button"
-                    onClick={() => toggleBand(band)}
-                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                      active
-                        ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
-                        : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
-                    }`}
-                    aria-pressed={active}
-                  >
-                    {band}+
-                  </button>
-                );
-              })}
+            <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
+              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Search by company name
+                </span>
+                <input
+                  value={companyQuery}
+                  onChange={(event) => setCompanyQuery(event.target.value)}
+                  placeholder="Type a company name"
+                  className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
+                />
+              </label>
+
+              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Product
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {productOptions.map((product) => {
+                    const active = selectedProducts.includes(product);
+                    return (
+                      <button
+                        key={product}
+                        type="button"
+                        onClick={() => toggleValue(product, selectedProducts, setSelectedProducts)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          active
+                            ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
+                            : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
+                        }`}
+                        aria-pressed={active}
+                      >
+                        {product}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  AI score
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {scoreBands.map((band) => {
+                    const active = selectedBands.includes(band);
+                    return (
+                      <button
+                        key={band}
+                        type="button"
+                        onClick={() => toggleBand(band)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          active
+                            ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
+                            : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
+                        }`}
+                        aria-pressed={active}
+                      >
+                        {band}+
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          </>
+        ) : null}
 
         <div className="mt-4 rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.58)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-white/70">
@@ -725,6 +885,14 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
               className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {allFilteredSelected ? "Clear selected filtered" : "Select all filtered"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddToListModal(true)}
+              disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
+              className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Add to list
             </button>
             <button
               type="button"
@@ -790,9 +958,9 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
               <th className="w-[22%] border-b border-white/10 px-5 py-4 font-medium">Company</th>
               <th className="w-[16%] border-b border-white/10 px-5 py-4 font-medium">Product</th>
               <th className="w-[26%] border-b border-white/10 px-5 py-4 font-medium">Emails</th>
-              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium">AI score</th>
-              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium">Status</th>
-              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium">Company link</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">AI score</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Status</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Company link</th>
             </tr>
           </thead>
           <tbody>
@@ -871,14 +1039,14 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
                         </div>
                       </div>
                     </td>
-                    <td className="px-5 py-4 align-top">
-                      <span className={`rounded-full border px-3 py-1 text-xs ${scoreStyle(lead.score)}`}>
+                    <td className="px-5 py-4 align-middle text-center">
+                      <span className={`inline-flex h-8 min-w-[96px] items-center justify-center rounded-full border px-3 text-xs ${scoreStyle(lead.score)}`}>
                         {formatScore(lead.score)}
                       </span>
                     </td>
-                    <td className="px-5 py-4 align-top">
+                    <td className="px-5 py-4 align-middle text-center">
                       <span
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full border ${statusStyle(
+                        className={`inline-flex h-9 w-9 items-center justify-center rounded-full border ${statusStyle(
                           leadStatusKind,
                         )}`}
                         title={leadStatusLabel}
@@ -893,13 +1061,13 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
                         )}
                       </span>
                     </td>
-                    <td className="px-5 py-4 align-top text-white/65">
+                    <td className="px-5 py-4 align-middle text-center text-white/65">
                       {companyLink ? (
                         <a
                           href={companyLink}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/7 text-white/85 transition hover:border-white/25 hover:bg-white/14"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/7 text-white/85 transition hover:border-white/25 hover:bg-white/14"
                           aria-label={`Open company link for ${lead.companyName}`}
                           title="Open company"
                         >
@@ -1121,6 +1289,18 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
           </div>
         </div>
       ) : null}
+
+      <AddToListModal
+        isOpen={showAddToListModal}
+        onClose={() => setShowAddToListModal(false)}
+        leadIds={selectedLeadIds}
+        onSuccess={() => {
+          setBulkActionError(null);
+          setBulkActionNotice(
+            `Added ${selectedLeadIds.length} selected lead${selectedLeadIds.length === 1 ? "" : "s"} to a list.`,
+          );
+        }}
+      />
 
       <ProgressOverlay
         open={emailProgressStage !== "idle"}

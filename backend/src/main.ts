@@ -5,6 +5,7 @@ import { ExpressAdapter } from '@bull-board/express';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { createBullBoard } from '@bull-board/api';
 import { getQueueToken } from '@nestjs/bullmq';
+import { timingSafeEqual } from 'crypto';
 import type { Queue } from 'bullmq';
 import helmet from 'helmet';
 import auth from 'basic-auth';
@@ -45,17 +46,29 @@ async function bootstrap() {
   const queuePass = config.get<string>('QUEUE_ADMIN_PASSWORD');
   const expressApp = app.getHttpAdapter().getInstance();
   const boardRouter = serverAdapter.getRouter();
-  if (queueUser && queuePass) {
-    expressApp.use('/admin/queues', (req: Request, res: Response, next: NextFunction) => {
-      const credentials = auth(req);
-      if (!credentials || credentials.name !== queueUser || credentials.pass !== queuePass) {
-        res.setHeader('WWW-Authenticate', 'Basic realm="Bull Board"');
-        res.status(401).end('Auth required');
-        return;
-      }
-      next();
-    });
-  }
+  const constantTimeEquals = (a: string, b: string): boolean => {
+    const left = Buffer.from(a);
+    const right = Buffer.from(b);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
+  expressApp.use('/admin/queues', (req: Request, res: Response, next: NextFunction) => {
+    if (!queueUser || !queuePass) {
+      res.status(404).end();
+      return;
+    }
+
+    const credentials = auth(req);
+    if (
+      !credentials ||
+      !constantTimeEquals(credentials.name, queueUser) ||
+      !constantTimeEquals(credentials.pass, queuePass)
+    ) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="Bull Board"');
+      res.status(401).end('Auth required');
+      return;
+    }
+    next();
+  });
   expressApp.use('/admin/queues', boardRouter);
 
   await app.listen(port, '0.0.0.0');

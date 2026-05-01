@@ -1241,6 +1241,18 @@ export class AiService {
     ).slice(0, 8);
   }
 
+  private hasWholesaleSignal(text: string): boolean {
+    return /(wholesale|bulk|moq|minimum order|case pack|pallet|reorder|resell|resale|procurement|margin|assortment|turnover)/i.test(
+      text,
+    );
+  }
+
+  private looksTemplatedReasoning(reasoning: string): boolean {
+    const normalized = reasoning.toLowerCase();
+    if (normalized.length < 90) return true;
+    return /(ideal buyer|good fit|high demand|buy in volume|broad demand|many businesses)/i.test(normalized);
+  }
+
   private forbiddenDriftTerms(productName: string, productCategory: string): string[] {
     const family = this.detectProductFamily(`${productName} ${productCategory}`);
     if (family !== 'apparel') {
@@ -1289,9 +1301,13 @@ export class AiService {
 
     let anchoredCount = 0;
     let genericCount = 0;
+    let wholesaleReasoningCount = 0;
+    let productReasoningCount = 0;
+    let templatedReasoningCount = 0;
 
     personas.forEach((persona, index) => {
       const text = `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
+      const reasoning = persona.reasoning.toLowerCase();
       const driftTerm = this.firstForbiddenDriftTerm(text, forbiddenTerms);
       if (driftTerm) {
         feedback.push(
@@ -1300,6 +1316,15 @@ export class AiService {
       }
       if (anchors.length > 0 && this.containsAny(text, anchors)) {
         anchoredCount += 1;
+      }
+      if (this.hasWholesaleSignal(reasoning)) {
+        wholesaleReasoningCount += 1;
+      }
+      if (anchors.length === 0 || this.containsAny(reasoning, anchors)) {
+        productReasoningCount += 1;
+      }
+      if (this.looksTemplatedReasoning(reasoning)) {
+        templatedReasoningCount += 1;
       }
       if (this.isGenericBusinessType(persona.businessType)) {
         genericCount += 1;
@@ -1311,6 +1336,15 @@ export class AiService {
     }
     if (genericCount > Math.floor(personas.length / 2)) {
       feedback.push('Too many personas have generic businessType labels; make each channel specific.');
+    }
+    if (wholesaleReasoningCount < Math.max(2, Math.ceil(personas.length / 2))) {
+      feedback.push('Reasoning must include wholesale buying mechanics (MOQ, margin, bulk, resale, reorder cadence).');
+    }
+    if (productReasoningCount < Math.max(2, Math.ceil(personas.length / 2))) {
+      feedback.push('Reasoning is too generic; tie each persona to concrete product/category use cases.');
+    }
+    if (templatedReasoningCount > Math.floor(personas.length / 2)) {
+      feedback.push('Reasoning reads templated. Add specific operational triggers and objections per buyer type.');
     }
 
     return {
@@ -1361,9 +1395,16 @@ export class AiService {
     return `\n\nPrevious attempt issues to fix:\n- ${feedback.join('\n- ')}\nRegenerate from scratch and correct every issue.`;
   }
 
-  private fallbackBuyerPersonas(productName: string, productCategory: string): BuyerPersona[] {
+  private fallbackBuyerPersonas(
+    productName: string,
+    productCategory: string,
+    supplierCompanyName?: string,
+  ): BuyerPersona[] {
     const category = this.inferCategoryContext(productName, productCategory);
     const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    const supplierHint = supplierCompanyName && supplierCompanyName !== 'unknown supplier'
+      ? ` for suppliers like ${supplierCompanyName}`
+      : '';
     if (family === 'apparel') {
       const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
       if (!workwearProduct) {
@@ -1372,31 +1413,31 @@ export class AiService {
             id: 'persona_001',
             name: 'Casual Apparel Distributor',
             businessType: 'casual apparel distributors',
-            reasoning: 'Distributors supply hoodies and casualwear in bulk to retailers and e-commerce brands.',
+            reasoning: `Distributors buy ${productName} in case-pack volumes for resale to boutiques and online shops${supplierHint}, prioritizing consistent replenishment and margin stability.`,
           },
           {
             id: 'persona_002',
             name: 'Streetwear Retail Buyer',
             businessType: 'streetwear and lifestyle retail buyers',
-            reasoning: 'Lifestyle retailers replenish casual apparel collections in recurring seasonal purchases.',
+            reasoning: `Lifestyle retail buyers source ${productName} for rotating seasonal assortments, balancing trend risk, minimum order quantities, and repeat sell-through performance.`,
           },
           {
             id: 'persona_003',
             name: 'Campus Merchandiser',
             businessType: 'college and event merchandise suppliers',
-            reasoning: 'Campus stores and event merch suppliers buy hoodies and pullovers in volume runs.',
+            reasoning: `Campus and event merch suppliers purchase ${productName} in bulk runs around term and event calendars, with objections centered on lead time and decoration-ready quality.`,
           },
           {
             id: 'persona_004',
             name: 'E-commerce Fashion Operator',
             businessType: 'online casualwear brand operators',
-            reasoning: 'Direct-to-consumer fashion operators purchase casual items for ongoing online sales.',
+            reasoning: `DTC operators buy ${productName} for always-on catalog inventory, focusing on reorder speed, size curve reliability, and landed-unit economics.`,
           },
           {
             id: 'persona_005',
             name: 'Private Label Casual Buyer',
             businessType: 'private label casual apparel buyers',
-            reasoning: 'Private-label programs source baseline casual garments for branded resale.',
+            reasoning: `Private-label teams source ${productName} as base SKUs for branded resale, prioritizing minimum runs, QC consistency, and margin room after customization.`,
           },
         ];
       }
@@ -1406,19 +1447,19 @@ export class AiService {
           id: 'persona_001',
           name: 'Corporate Uniform Supplier',
           businessType: 'corporate uniform distributors',
-          reasoning: 'Corporate programs outfit staff in standardized apparel at recurring bulk volumes.',
+          reasoning: `Corporate uniform channels buy ${productName} for recurring staff outfitting programs, where procurement decisions depend on size continuity and repeat-order reliability${supplierHint}.`,
         },
         {
           id: 'persona_002',
           name: 'Hospitality Uniform Outfitter',
           businessType: 'hospitality uniform suppliers',
-          reasoning: 'Hotels and restaurants maintain front-of-house dress code programs that require frequent replenishment.',
+          reasoning: `Hospitality outfitters source ${productName} for front-of-house dress programs, emphasizing stain resistance, replenishment cadence, and budget-per-staff targets.`,
         },
         {
           id: 'persona_003',
           name: 'Workwear Distributor',
           businessType: 'workwear distributors',
-          reasoning: 'Workwear channels bundle shirts into broader catalogs sold to employers and crews.',
+          reasoning: `Workwear distributors purchase ${productName} as part of broader PPE/apparel catalogs, with buying criteria around durability, case-pack economics, and contract pricing.`,
         },
         {
           id: 'persona_004',
@@ -1446,31 +1487,31 @@ export class AiService {
         id: 'persona_001',
         name: 'Regional Distributor',
         businessType: `${category} distributors`,
-        reasoning: 'Distributors aggregate demand from many buyers and purchase stock in larger recurring volumes.',
+        reasoning: `Regional distributors source ${productName} in bulk to serve mixed reseller accounts${supplierHint}, with emphasis on MOQ efficiency and fast restock velocity.`,
       },
       {
         id: 'persona_002',
         name: 'Specialty Wholesaler',
         businessType: `${category} wholesalers`,
-        reasoning: 'Wholesalers buy inventory in bulk to resell to local stores, dealers, and business accounts.',
+        reasoning: `Specialty wholesalers buy ${productName} for downstream dealer/reseller channels, evaluating SKU turn, gross margin, and vendor fill-rate consistency.`,
       },
       {
         id: 'persona_003',
         name: 'Institutional Program Buyer',
         businessType: `${category} institutional procurement`,
-        reasoning: 'Institutional programs procure standardized products in batch cycles to support operations.',
+        reasoning: `Institutional procurement teams buy ${productName} on contract cycles, with objections centered on compliance specs, bid pricing, and predictable replenishment.`,
       },
       {
         id: 'persona_004',
         name: 'Private Label Program',
         businessType: `${category} private label sourcing`,
-        reasoning: 'Private-label teams source base products for brand-specific packaging and resale.',
+        reasoning: `Private-label programs source ${productName} for branded resale assortments, prioritizing customization readiness, lot consistency, and target margin structure.`,
       },
       {
         id: 'persona_005',
         name: 'Import Export Trader',
         businessType: `${category} import export traders`,
-        reasoning: 'Trade intermediaries buy in larger lots for redistribution across multiple markets.',
+        reasoning: `Import/export traders purchase ${productName} in container-scale lots for redistribution, where pricing swings, lead times, and demand seasonality drive purchasing decisions.`,
       },
     ];
   }
@@ -1627,7 +1668,11 @@ export class AiService {
     const normalizedSupplierCompanyName = supplierCompanyName?.trim() || 'unknown supplier';
     const fallbackRefined = () =>
       this.refinePersonas(
-        this.fallbackBuyerPersonas(normalizedProductName, normalizedProductCategory),
+        this.fallbackBuyerPersonas(
+          normalizedProductName,
+          normalizedProductCategory,
+          normalizedSupplierCompanyName,
+        ),
         normalizedProductName,
         normalizedProductCategory,
       );
@@ -1671,6 +1716,9 @@ Critical constraints:
 - Do not bias toward any single channel unless product constraints clearly require it.
 - Avoid demographic stereotypes.
 - Anchor all outputs to the exact product name and category.
+- Every persona must be a B2B wholesale buyer/account, never end-consumer.
+- Reasoning must be specific to operational buying behavior, not generic market claims.
+- Include concrete procurement signals (MOQ, reorder cadence, margin expectations, channel motion).
 - If product signals casual apparel (hoodie/pullover/streetwear), avoid formal uniform/workwear personas unless explicitly signaled.
 
 Return ONLY valid JSON.`;
@@ -1701,6 +1749,11 @@ Where:
   4) likely objections,
   5) preferred reach channel,
   6) volume range and purchase frequency.
+
+Additional output quality rules:
+- Mention the exact product or category context in each reasoning.
+- Keep each reasoning specific and non-templated (different operational trigger per persona).
+- Prioritize wholesale channels and resale/procurement logic over generic "businesses buy this" phrasing.
 
 Also include "excludedSegmentsNote" describing any intentionally excluded segments and why.
 

@@ -17,6 +17,8 @@ import { IcpConfig } from '../entities/icp-config.entity';
 import { CompanyFitRecord } from '../entities/company-fit-record.entity';
 import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
 import { ApolloCompany } from '../entities/apollo-company.entity';
+import { List } from '../entities/list.entity';
+import { ListItem } from '../entities/list-item.entity';
 
 @Module({
   imports: [
@@ -43,6 +45,8 @@ import { ApolloCompany } from '../entities/apollo-company.entity';
           CompanyFitRecord,
           CompanyFitRunLog,
           ApolloCompany,
+                  List,
+                  ListItem,
         ],
         synchronize: config.get('NODE_ENV') !== 'production',
         logging: config.get('NODE_ENV') === 'development' ? ['error', 'warn'] : false,

@@ -47,13 +47,84 @@ export class WebsiteAdapter {
     if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domainLike)) {
       const noTld = domainLike.replace(/\.[a-z]{2,}$/i, '');
       const label = noTld.split('.').pop() ?? noTld;
-      return label
+      return this.toDisplayCompanyName(label)
         .replace(/[-_]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
     }
 
-    return trimmed.replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '').replace(/\s+/g, ' ').trim();
+    const titleParts = trimmed
+      .split(/\s+(?:\||-|–|—|:)\s+|\s*(?:\||–|—)\s*/g)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const titlePart =
+      titleParts.length > 1
+        ? titleParts.find((part) => !/^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(part)) ??
+          titleParts[0]
+        : trimmed;
+
+    const cleaned = titlePart
+      .replace(/\s*[\-|–—|:]\s*(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*$/i, '')
+      .replace(/^(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*[\-|–—|:]\s*/i, '')
+      .replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return this.toDisplayCompanyName(cleaned);
+  }
+
+  private toDisplayCompanyName(value: string): string {
+    const cleaned = value.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return cleaned;
+    if (/[A-Z]/.test(cleaned.slice(1))) return cleaned;
+
+    const minorWords = new Set(['and', 'or', 'of', 'the', 'for', 'to', 'in']);
+    return cleaned
+      .split(' ')
+      .map((part, index) => {
+        const normalized = part.toLowerCase();
+        if (index > 0 && minorWords.has(normalized)) return normalized;
+        return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
+      })
+      .join(' ');
+  }
+
+  private companyNameScore(candidate: string, siteRoot: string): number {
+    const normalized = this.normalizeCompanyName(candidate);
+    const lower = normalized.toLowerCase();
+    if (!lower || lower.length < 2) return -100;
+    if (/^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(lower)) return -50;
+    if (/(near me|search result|directory|best .* in|top .* in)/i.test(lower)) return -40;
+
+    let score = 0;
+    if (/\b(inc|llc|ltd|limited|corp|corporation|company|co\.|group|solutions|systems|services)\b/i.test(normalized)) {
+      score += 8;
+    }
+    if (candidate.includes('|') || candidate.includes(' - ') || candidate.includes(' – ') || candidate.includes(' — ')) {
+      score -= 4;
+    }
+    if (normalized.split(/\s+/).length > 7) score -= 8;
+
+    try {
+      const hostLabel = new URL(siteRoot).hostname.replace(/^www\./i, '').split('.')[0].toLowerCase();
+      if (hostLabel && lower.includes(hostLabel.replace(/[-_]+/g, ' '))) score += 6;
+    } catch {
+      // Keep metadata-only score when URL parsing fails.
+    }
+
+    return score;
+  }
+
+  private resolveCompanyName(candidates: string[], siteRoot: string, fallback: string): string {
+    const ranked = candidates
+      .map((candidate) => ({
+        value: this.normalizeCompanyName(candidate),
+        score: this.companyNameScore(candidate, siteRoot),
+      }))
+      .filter((row) => row.value && row.score > -20)
+      .sort((a, b) => b.score - a.score || a.value.length - b.value.length);
+
+    return ranked[0]?.value || this.normalizeCompanyName(fallback);
   }
 
   private maxPages(): number {
@@ -632,6 +703,7 @@ export class WebsiteAdapter {
       });
       const emailFirstSeen = new Map<string, string>();
       const contactCandidates = new Set<string>();
+      const companyNameCandidates = new Set<string>();
       const snippets: string[] = [];
       try {
         const page = await ctx.newPage();
@@ -674,6 +746,9 @@ export class WebsiteAdapter {
             const html = await page.content();
             const parsed = parseHtmlPage(html, next.url, siteRoot);
             if (parsed.description) snippets.push(parsed.description);
+            for (const candidate of parsed.companyNameCandidates) {
+              companyNameCandidates.add(candidate);
+            }
 
             for (const em of parsed.emails) {
               const lower = em.toLowerCase();
@@ -709,14 +784,17 @@ export class WebsiteAdapter {
 
       const consentBasisUrl =
         emails.length > 0 ? this.pickConsentUrl(emailFirstSeen, emails, siteRoot) : (contactUrl ?? siteRoot);
-      const companyName =
-        options?.companyNameHint?.trim() ||
-        new URL(siteRoot).hostname.replace(/^www\./, '');
+      const fallbackCompanyName = new URL(siteRoot).hostname.replace(/^www\./, '');
+      const companyName = this.resolveCompanyName(
+        [options?.companyNameHint ?? '', ...companyNameCandidates],
+        siteRoot,
+        fallbackCompanyName,
+      );
       const domain = registrableHost(siteRoot) || null;
       const initialSummary = snippets[0] || '';
 
       return {
-        companyName: this.normalizeCompanyName(companyName),
+        companyName,
         domain,
         emails,
         employeeCount: Number.isFinite(options?.employeeCountHint)

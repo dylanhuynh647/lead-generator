@@ -105,6 +105,29 @@ export class LeadsService {
     return parts[0];
   }
 
+  private toDisplayCompanyName(raw: string): string {
+    const cleaned = raw
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b(?:incorporated|corporation)\b/gi, (match) =>
+        match.toLowerCase() === 'incorporated' ? 'Inc' : 'Corp',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return cleaned;
+
+    const minorWords = new Set(['and', 'or', 'of', 'the', 'for', 'to']);
+    return cleaned
+      .split(' ')
+      .map((part, index) => {
+        const normalized = part.toLowerCase();
+        if (/^\d+$/.test(part)) return part;
+        if (index > 0 && minorWords.has(normalized)) return normalized;
+        if (/^[a-z]{1,3}$/i.test(part) && part === part.toUpperCase()) return part;
+        return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
+      })
+      .join(' ');
+  }
+
   private normalizeCompanyName(raw: string): string {
     const value = raw.trim().replace(/\s+/g, ' ');
     if (!value) return value;
@@ -112,22 +135,22 @@ export class LeadsService {
     const host = this.extractHostCandidate(value);
     if (host) {
       const label = this.pickDomainLabel(host);
-      return label
-        .replace(/[-_]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      return this.toDisplayCompanyName(label);
     }
 
     const domainLike = value.replace(/^www\./i, '').toLowerCase();
     if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domainLike)) {
       const label = this.pickDomainLabel(domainLike);
-      return label
-        .replace(/[-_]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      return this.toDisplayCompanyName(label);
     }
 
-    return value.replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '').replace(/\s+/g, ' ').trim();
+    const stripped = value
+      .replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const slugLike = /[-_]/.test(stripped) || stripped === stripped.toLowerCase();
+    return slugLike ? this.toDisplayCompanyName(stripped) : stripped;
   }
 
   private resolveCompanyName(dto: CreateLeadDto): string {
@@ -160,6 +183,12 @@ export class LeadsService {
       'listing',
       'directory',
       'unknown',
+      'www',
+      'app',
+      'shop',
+      'store',
+      'portal',
+      'website',
     ]);
     if (blocked.has(normalized)) return false;
     if (/(best|top|near me|find .* near me)/i.test(normalized)) return false;

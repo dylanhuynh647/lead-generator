@@ -121,6 +121,16 @@ const SOURCE_ACCENTS: Record<QuerySourceType, string> = {
   directories: "from-amber-300/22 to-orange-300/5",
 };
 
+const DEFAULT_PERSONA_LIMIT = 10;
+
+function resolvePersonaLimit(): number {
+  const raw = Number(process.env.NEXT_PUBLIC_MAX_PERSONAS ?? DEFAULT_PERSONA_LIMIT);
+  if (!Number.isFinite(raw)) return DEFAULT_PERSONA_LIMIT;
+  return Math.max(1, Math.min(100, Math.trunc(raw)));
+}
+
+const PERSONA_LIMIT = resolvePersonaLimit();
+
 function SparkIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
@@ -168,7 +178,6 @@ export default function GenerateLeadsForm() {
   const [regenerationStage, setRegenerationStage] = useState<RegenerationStage>("idle");
   const [personaPreview, setPersonaPreview] = useState<PersonaPreview[]>([]);
   const [expandedPersonaIds, setExpandedPersonaIds] = useState<string[]>([]);
-  const [hoveredPersonaId, setHoveredPersonaId] = useState<string | null>(null);
   const [activeScrapeJobIds, setActiveScrapeJobIds] = useState<string[]>([]);
   const [scrapeStatusByJobId, setScrapeStatusByJobId] = useState<Record<string, ScrapeJobStatus>>({});
   const tempId = useRef(0);
@@ -185,40 +194,10 @@ export default function GenerateLeadsForm() {
     setSupplierCompanyName(sanitizeTextInput(value, INPUT_LIMITS.shortText));
   const setCleanRegion = (value: string) => setRegion(sanitizeTextInput(value, INPUT_LIMITS.shortText));
 
-  const summary = useMemo(() => {
-    const enabledPersonas = draftPersonas.filter((persona) => persona.enabled).length;
-    const enabledPersonaIds = new Set(
-      draftPersonas.filter((persona) => persona.enabled).map((persona) => persona.id),
-    );
-    const allQueries = draftPersonas.flatMap((persona) => flattenQueries(persona.queries));
-    const enabledQueries = draftPersonas
-      .flatMap((persona) =>
-        flattenQueries(persona.queries).filter(
-          (query) => query.enabled && enabledPersonaIds.has(persona.id),
-        ),
-      )
-      .length;
-
-    const escalationRate = querySet?.summary.historicalTier2EscalationRate ?? 0.3;
-    const estimatedCompanies = enabledQueries * 10;
-    const estimatedTier2Calls = Math.round(estimatedCompanies * escalationRate);
-    const estimatedOpenRouterTokens = enabledQueries * 400 + estimatedTier2Calls * 100;
-
-    return {
-      enabledPersonas,
-      totalPersonas: draftPersonas.length,
-      enabledQueries,
-      totalQueries: allQueries.length,
-      estimatedCompanies,
-      estimatedTier2Calls,
-      estimatedOpenRouterTokens,
-    };
-  }, [draftPersonas, querySet?.summary.historicalTier2EscalationRate]);
-
   function setFromQuerySet(data: QuerySetResponse) {
     setQuerySet(data);
     setDraftPersonas(clonePersonas(data.personas));
-    setExpandedPersonaIds(data.personas.slice(0, 1).map((persona) => persona.id));
+    setExpandedPersonaIds([]);
     setDirty(false);
   }
 
@@ -488,6 +467,11 @@ export default function GenerateLeadsForm() {
   }
 
   function addManualPersona() {
+    if (draftPersonas.length >= PERSONA_LIMIT) {
+      setNotice(`Persona limit reached (${PERSONA_LIMIT}).`);
+      return;
+    }
+
     const id = nextTempId();
     setDraftPersonas((prev) => [
       ...prev,
@@ -838,56 +822,11 @@ export default function GenerateLeadsForm() {
 
       {querySet ? (
         <div className="mt-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.7)] px-4 py-3 text-xs text-white/70">
-            <div>
-              <span className="text-white">{querySet.product}</span>
-              <span className="mx-2 text-white/30">|</span>
-              <span>{querySet.region}</span>
-              <span className="mx-2 text-white/30">|</span>
-              <span className="capitalize">{querySet.status}</span>
-              {dirty ? <span className="ml-2 text-amber-400">unsaved changes</span> : null}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void saveDraft()}
-                disabled={saving || !dirty}
-                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-white/80 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {saving ? "Saving..." : "Save edits"}
-              </button>
-              <button
-                type="button"
-                onClick={() => void onRegenerate()}
-                disabled={regenerating}
-                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-white/80 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {regenerating ? "Regenerating..." : "Regenerate"}
-              </button>
-              <button
-                type="button"
-                onClick={() => void onStartScraping()}
-                disabled={starting}
-                className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-3 py-1.5 font-medium text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {starting ? "Queueing..." : "Start Scraping"}
-              </button>
-            </div>
-          </div>
-
           <div className="grid gap-3 xl:grid-cols-2">
             {draftPersonas.map((persona, index) => (
               <Card
                 as="article"
                 key={persona.id}
-                onMouseEnter={() => setHoveredPersonaId(persona.id)}
-                onMouseLeave={() => setHoveredPersonaId((current) => (current === persona.id ? null : current))}
-                onFocus={() => setHoveredPersonaId(persona.id)}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                    setHoveredPersonaId((current) => (current === persona.id ? null : current));
-                  }
-                }}
                 className="relative overflow-hidden p-0 text-xs text-white/70 transition hover:border-[rgba(245,184,0,0.22)] hover:bg-white/[0.055]"
                 style={{
                   animation: `persona-enter 640ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(
@@ -898,7 +837,7 @@ export default function GenerateLeadsForm() {
               >
                 {(() => {
                   const isPinnedOpen = expandedPersonaIds.includes(persona.id);
-                  const isExpanded = isPinnedOpen || hoveredPersonaId === persona.id;
+                  const isExpanded = isPinnedOpen;
                   const queryCount = flattenQueries(persona.queries).length;
                   const enabledQueryCount = flattenQueries(persona.queries).filter((query) => query.enabled).length;
                   return (
@@ -1101,16 +1040,68 @@ export default function GenerateLeadsForm() {
             ))}
           </div>
 
-          <Button type="button" onClick={addManualPersona} variant="secondary" size="sm">
-            <SparkIcon />
-            Add Persona Manually
-          </Button>
+          <div className="rounded-3xl border border-white/10 bg-[rgba(3,8,22,0.82)] px-4 py-4 shadow-[0_24px_80px_rgba(0,0,0,0.24)]">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm text-white/80">
+                  <span className="truncate font-semibold text-white">{querySet.product}</span>
+                  <span className="text-white/20">•</span>
+                  <span>{querySet.region}</span>
+                  <span className="text-white/20">•</span>
+                  <span className="capitalize">{querySet.status}</span>
+                  {dirty ? <Badge tone="warning">Unsaved changes</Badge> : null}
+                </div>
+                <p className="mt-1 text-xs text-white/50">
+                  Review personas and source queries below, then save, regenerate, or start scraping.
+                </p>
+              </div>
 
-          <footer className="rounded-2xl border border-[rgba(245,184,0,0.2)] bg-[rgba(245,184,0,0.08)] px-4 py-3 text-xs text-white/75">
-            {summary.enabledPersonas} personas enabled | {summary.totalQueries} total queries | ~
-            {summary.estimatedCompanies} companies | ~{summary.estimatedTier2Calls} Tier 2 calls | ~
-            {summary.estimatedOpenRouterTokens.toLocaleString()} tokens
-          </footer>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  onClick={() => void saveDraft()}
+                  disabled={saving || !dirty}
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full border border-white/10 bg-white/5 px-4 text-white/85 shadow-sm backdrop-blur-md transition hover:border-white/20 hover:bg-white/10"
+                >
+                  {saving ? "Saving..." : "Save edits"}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void onRegenerate()}
+                  disabled={regenerating}
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full border-white/10 bg-white/5 px-4 text-white/85 shadow-sm backdrop-blur-md transition hover:border-white/20 hover:bg-white/10"
+                >
+                  {regenerating ? "Regenerating..." : "Regenerate"}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void onStartScraping()}
+                  disabled={starting}
+                  size="sm"
+                  className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-4 font-medium text-[var(--accent)] shadow-sm transition hover:border-[rgba(245,184,0,0.55)] hover:bg-[rgba(245,184,0,0.24)]"
+                >
+                  {starting ? "Queueing..." : "Start Scraping"}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={addManualPersona}
+                  variant="ghost"
+                  size="sm"
+                  disabled={draftPersonas.length >= PERSONA_LIMIT}
+                  className="rounded-full border border-dashed border-white/15 bg-white/5 px-4 text-white/75 shadow-sm transition hover:border-white/25 hover:bg-white/10 hover:text-white"
+                >
+                  <SparkIcon />
+                  {draftPersonas.length >= PERSONA_LIMIT
+                    ? `Persona limit reached (${PERSONA_LIMIT})`
+                    : `Add Persona Manually (${draftPersonas.length}/${PERSONA_LIMIT})`}
+                </Button>
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 

@@ -1,3 +1,5 @@
+import { assessEmailAddress } from './email-validation';
+
 const FREE_EMAIL_DOMAINS = new Set(
   [
     'gmail.com',
@@ -37,10 +39,12 @@ const RESERVED_OR_FAKE_DOMAINS = new Set(
 );
 
 export function extractEmailDomain(email: string): string | null {
-  const trimmed = email.trim().toLowerCase();
-  const at = trimmed.indexOf('@');
+  const assessment = assessEmailAddress(email);
+  if (!assessment.normalized || assessment.validity === 'invalid') return null;
+
+  const at = assessment.normalized.indexOf('@');
   if (at === -1) return null;
-  return trimmed.slice(at + 1);
+  return assessment.normalized.slice(at + 1);
 }
 
 export function isBusinessEmail(email: string): boolean {
@@ -52,5 +56,17 @@ export function isBusinessEmail(email: string): boolean {
 }
 
 export function filterBusinessEmails(emails: string[]): string[] {
-  return [...new Set(emails.map((e) => e.trim().toLowerCase()))].filter(isBusinessEmail);
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of emails) {
+    const assessment = assessEmailAddress(raw);
+    if (!assessment.normalized || assessment.validity === 'invalid') continue;
+    if (seen.has(assessment.normalized)) continue;
+    if (!isBusinessEmail(assessment.normalized)) continue;
+    seen.add(assessment.normalized);
+    out.push(assessment.normalized);
+  }
+
+  return out;
 }

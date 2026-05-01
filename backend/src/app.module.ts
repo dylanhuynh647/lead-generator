@@ -19,6 +19,7 @@ import { ScrapeJobsModule } from './scrape-jobs/scrape-jobs.module';
 import { SettingsModule } from './settings/settings.module';
 import { SuppressionModule } from './suppression/suppression.module';
 import { CompanyFitModule } from './company-fit/company-fit.module';
+import { ListsModule } from './lists/lists.module';
 
 @Module({
   imports: [
@@ -73,6 +74,7 @@ import { CompanyFitModule } from './company-fit/company-fit.module';
     ScrapeJobsModule,
     SuppressionModule,
     LeadsModule,
+    ListsModule,
   ],
   controllers: [AppController],
   providers: [

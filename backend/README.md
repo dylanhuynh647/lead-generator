@@ -1,149 +1,129 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Backend API Reference
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+This package contains the NestJS API for lead generation, scraping, lead enrichment, lists, suppression, company-fit scoring, and email workflows.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://coveralls.io/github/nestjs/nest?branch=master" target="_blank"><img src="https://coveralls.io/repos/github/nestjs/nest/badge.svg?branch=master#9" alt="Coverage" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Base URL
 
-## Description
+- Local development: `http://localhost:4000`
+- Compose networking: `http://backend:4000`
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Health and admin
 
-## Company Search Pipeline
+- `GET /health` - API health check.
+- `GET /health/process` - process-level health and runtime info.
+- `POST /admin/clear-database` - clears local data.
 
-The backend search flow is provider-based and uses four layers:
+## Product profiles and query sets
 
-1. Apify `apify/google-search-scraper` discovery for the maps source queries.
-2. Apollo CSV ingestion into a structured Postgres table (`apollo_companies`) for fast local lookup.
-3. Search engine domain discovery (DuckDuckGo by default), switchable to Google via Apify by config.
-4. OpenRouter-backed AI fit verification with cache, per-job budget, and request rate limits.
+Controller: `product-profile`
 
-Query-set execution is product-budgeted: the runner plans a limited query subset per run so lead volume targets are applied per product (not multiplied by every persona).
+- `GET /product-profile` - returns the latest product profile.
+- `POST /product-profile` - creates a product profile.
+- `PUT /product-profile/:id` - updates a product profile.
+- `POST /product-profile/generate-and-search` - generates personas, queries, and starts lead generation.
+- `POST /product-profile/query-sets/generate` - generates a query set from a product profile.
+- `POST /product-profile/query-sets/reason-personas` - returns AI persona reasoning previews.
+- `POST /product-profile/query-sets/generate-from-personas` - generates a query set from supplied personas.
+- `GET /product-profile/query-sets/:id` - fetches a query set.
+- `PUT /product-profile/query-sets/:id` - updates personas and queries in a query set.
+- `POST /product-profile/query-sets/:id/regenerate` - regenerates personas and queries.
+- `POST /product-profile/query-sets/:id/start-scraping` - queues scraping jobs for enabled queries.
 
-### Apollo CSV folders
+## Leads
 
-Drop raw Apollo exports into:
+Controller: `leads`
 
-- `backend/data/apollo_csv/inbox`
+- `GET /leads` - lists leads.
+- `GET /leads/export` - exports leads.
+- `POST /leads` - creates a lead.
+- `POST /leads/bulk` - creates multiple leads.
+- `POST /leads/email-drafts` - generates email drafts.
+- `GET /leads/:id` - fetches a lead.
+- `GET /leads/:id/agent-runs` - lists agent runs for a lead.
+- `POST /leads/:id/re-enrich` - re-enriches a lead.
+- `POST /leads/re-enrich-all` - re-enriches all leads.
 
-Processed and failed files are moved to:
+## Lists
 
-- `backend/data/apollo_csv/processed`
-- `backend/data/apollo_csv/failed`
+Controller: `lists`
 
-Import manually with:
+- `POST /lists` - creates a list.
+- `GET /lists` - lists lists.
+- `GET /lists/:id` - fetches a list.
+- `GET /lists/lead/:leadId` - finds the list for a lead.
+- `POST /lists/:id/items` - adds list items.
 
-```bash
-npm run apollo:ingest
-```
+## Scrape jobs
 
-The scraper also auto-syncs the inbox on startup and periodically during lookup.
+Controller: `scrape-jobs`
 
-### Key environment variables
+- `GET /scrape-jobs` - lists scrape jobs.
+- `GET /scrape-jobs/:id` - fetches a scrape job.
+- `GET /scrape-jobs/:id/agent-runs` - lists agent runs for a scrape job.
+- `POST /scrape-jobs` - creates a scrape job.
 
-- `SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED` (default: `true`)
-- `APIFY_TOKEN`
-- `SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID` (default: `apify/google-search-scraper`)
-- `SCRAPER_APIFY_GOOGLE_SEARCH_RATE_PER_MIN` (default: `45`)
-- `SCRAPER_APIFY_GOOGLE_SEARCH_MIN_INTERVAL_MS` (default: `750`)
-- `SCRAPER_TARGET_COMPANIES_PER_PRODUCT` (default: `20`)
-- `SCRAPER_EST_COMPANIES_PER_QUERY` (default: `5`)
-- `SCRAPER_MAX_QUERIES_PER_PERSONA` (default: `2`)
-- `SCRAPER_SEARCH_ENGINE_PROVIDER` (`duckduckgo` or `google`)
-- `APIFY_TOKEN` (required when `SCRAPER_SEARCH_ENGINE_PROVIDER=google`)
-- `SCRAPER_AI_FIT_VERIFY_ENABLED` (default: `true`)
-- `SCRAPER_AI_FIT_VERIFY_MAX_PER_JOB` (default: `20`)
-- `SCRAPER_AI_FIT_VERIFY_RATE_PER_MIN` (default: `15`)
-- `SCRAPER_AI_FIT_VERIFY_MIN_INTERVAL_MS` (default: `2000`)
-- `SCRAPER_AI_FIT_VERIFY_CACHE_TTL_MS` (default: `21600000`)
+## Email engine
 
-These controls are designed to keep the pipeline safe, bounded, and resistant to accidental API spam.
+Controller: `email-engine`
 
-## Project setup
+- `POST /email-engine/map` - maps contacts and records.
+- `POST /email-engine/crawl` - creates an email crawl job.
+- `POST /email-engine/batch-scrape` - runs a batch scrape.
+- `GET /email-engine/jobs/:id` - fetches an email job.
+- `POST /email-engine/jobs/:id/pause` - pauses a job.
+- `POST /email-engine/jobs/:id/resume` - resumes a job.
+- `POST /email-engine/jobs/:id/cancel` - cancels a job.
+- `GET /email-engine/records` - lists email records.
 
-```bash
-$ npm install
-```
+## Company fit
 
-## Compile and run the project
+Controller: `company-fit`
 
-```bash
-# development
-$ npm run start
+- `GET /company-fit` - lists fit records.
+- `GET /company-fit/domain/:domain` - fetches fit data for a domain.
+- `GET /company-fit/icp` - fetches the active ICP config.
+- `GET /company-fit/icp/versions` - lists ICP versions.
+- `POST /company-fit/icp` - creates or updates the ICP config.
+- `POST /company-fit/trigger/on-demand` - triggers an on-demand fit run.
+- `POST /company-fit/trigger/real-time` - triggers real-time evaluation.
+- `POST /company-fit/trigger/batch` - triggers batch evaluation.
+- `POST /company-fit/trigger/scheduled` - triggers the scheduled job.
 
-# watch mode
-$ npm run start:dev
+## Settings and suppression
 
-# production mode
-$ npm run start:prod
-```
+Controller: `settings`
 
-## Run tests
+- `GET /settings` - returns settings and compliance policy.
+- `POST /settings/directory-tos` - acknowledges directory terms.
+- `POST /settings/crawl-allowlist` - updates crawl allowlist domains.
+- `GET /settings/compliance-decisions` - lists compliance decisions.
 
-```bash
-# unit tests
-$ npm run test
+Controller: `suppression`
 
-# e2e tests
-$ npm run test:e2e
+- `GET /suppression` - lists suppression entries.
+- `POST /suppression` - creates a suppression entry.
 
-# test coverage
-$ npm run test:cov
-```
+## Environment variables
 
-## Deployment
+Required:
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+- `DATABASE_URL`
+- `REDIS_URL`
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Common runtime controls:
 
-```bash
-$ npm install -g mau
-$ mau deploy
-```
+- `FRONTEND_ORIGIN`
+- `OPENROUTER_API_KEY`
+- `OPENROUTER_BASE_URL`
+- `AI_TIMEOUT_MS`
+- `AI_PERSONA_TIMEOUT_MS`
+- `AI_QUERY_TIMEOUT_MS`
+- `AI_MAX_TOKENS_TEXT`
+- `AI_MAX_TOKENS_SYSTEM`
+- `SCRAPER_TARGET_COMPANIES_PER_PRODUCT`
+- `SCRAPER_EST_COMPANIES_PER_QUERY`
+- `SCRAPER_MAX_QUERIES_PER_PERSONA`
+- `SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED`
+- `SCRAPER_SEARCH_ENGINE_PROVIDER`
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+The backend validates required env vars in `src/config/env.validation.ts`.

@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import { lookup } from 'dns/promises';
+import { isIP } from 'net';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const robotsParser = require('robots-parser');
 import { Repository } from 'typeorm';
@@ -8,6 +10,31 @@ import { ComplianceDecision } from '../entities/compliance-decision.entity';
 import { PlatformSettings } from '../entities/platform-settings.entity';
 
 const DEFAULT_UA = 'LeadGeneratorBot/1.0 (+https://example.local; collection-only; contact admin@example.local)';
+
+function isPrivateIpAddress(address: string): boolean {
+  if (isIP(address) === 4) {
+    const parts = address.split('.').map((part) => Number.parseInt(part, 10));
+    const [a, b] = parts;
+    if (a === 10 || a === 127 || a === 0 || a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+
+  if (isIP(address) === 6) {
+    const normalized = address.toLowerCase();
+    return (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe80:')
+    );
+  }
+
+  return false;
+}
 
 @Injectable()
 export class ScraperService {
@@ -53,6 +80,10 @@ export class ScraperService {
   async isUrlAllowedByRobots(url: string): Promise<boolean> {
     try {
       const target = new URL(url);
+      if (!(await this.isSafeNetworkTarget(target))) {
+        this.logger.warn(`Blocked private or unsafe robots target: ${url}`);
+        return false;
+      }
       const robotsUrl = `${target.protocol}//${target.host}/robots.txt`;
       const res = await fetch(robotsUrl, {
         headers: { 'User-Agent': this.userAgent },
@@ -82,6 +113,13 @@ export class ScraperService {
     const host = `${target.protocol}//${target.host}`;
     const cached = this.complianceCache.get(host);
     if (cached) return cached;
+
+    if (!(await this.isSafeNetworkTarget(target))) {
+      const denied = { allowed: false, reason: 'unsafe_private_network_target' };
+      this.complianceCache.set(host, denied);
+      await this.recordDecision(host, url, denied.allowed, denied.reason);
+      return denied;
+    }
 
     if (!(await this.isHostAllowlisted(target.hostname))) {
       const denied = { allowed: false, reason: 'domain_not_allowlisted' };
@@ -167,6 +205,12 @@ export class ScraperService {
   }
 
   private async fetchTermsText(host: string): Promise<string | null> {
+    try {
+      if (!(await this.isSafeNetworkTarget(new URL(host)))) return null;
+    } catch {
+      return null;
+    }
+
     const candidates = [
       '/terms',
       '/terms-of-service',
@@ -203,5 +247,21 @@ export class ScraperService {
       /no\s+robot|no\s+bot|no\s+crawler|unauthorized\s+automated\s+access/i,
     ];
     return patterns.some((rx) => rx.test(terms));
+  }
+
+  private async isSafeNetworkTarget(target: URL): Promise<boolean> {
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+
+    const hostname = target.hostname.toLowerCase().replace(/\.$/, '');
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost')) return false;
+    if (isPrivateIpAddress(hostname)) return false;
+
+    try {
+      const records = await lookup(hostname, { all: true, verbatim: false });
+      return records.length > 0 && records.every((record) => !isPrivateIpAddress(record.address));
+    } catch (err) {
+      this.logger.warn(`DNS safety lookup failed for ${hostname}: ${String(err)}`);
+      return false;
+    }
   }
 }

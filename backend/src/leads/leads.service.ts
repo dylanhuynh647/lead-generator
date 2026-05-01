@@ -31,49 +31,182 @@ export class LeadsService {
   ) {}
 
   private emailComplianceProfile() {
-    const senderName = (this.config.get<string>('OUTREACH_BUSINESS_NAME') ?? 'GWSConnect24').trim() || 'GWSConnect24';
+    const companyName = (this.config.get<string>('OUTREACH_BUSINESS_NAME') ?? 'GWSConnect24').trim() || 'GWSConnect24';
+    const senderName = (this.config.get<string>('OUTREACH_SENDER_NAME') ?? companyName).trim() || companyName;
+    const senderTitle = (this.config.get<string>('OUTREACH_SENDER_TITLE') ?? 'Sales Team').trim() || 'Sales Team';
     const senderEmail =
       (this.config.get<string>('OUTREACH_SENDER_EMAIL') ?? this.config.get<string>('OUTREACH_FROM_EMAIL') ?? 'contact@example.com').trim() ||
       'contact@example.com';
+    const phone = (this.config.get<string>('OUTREACH_PHONE') ?? '+1 (000) 000-0000').trim() || '+1 (000) 000-0000';
+    const website =
+      (this.config.get<string>('OUTREACH_WEBSITE') ?? 'https://www.gwsconnect24.com').trim() ||
+      'https://www.gwsconnect24.com';
     const postalAddress =
       (this.config.get<string>('OUTREACH_POSTAL_ADDRESS') ?? '123 Main St, Toronto, ON, Canada').trim() ||
       '123 Main St, Toronto, ON, Canada';
-    const unsubscribeUrl = (this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ?? '').trim();
+    const catalogueUrl =
+      (this.config.get<string>('OUTREACH_CATALOGUE_URL') ?? 'https://www.gwsconnect24.com/').trim() ||
+      'https://www.gwsconnect24.com/';
+    const bookCallUrl =
+      (this.config.get<string>('OUTREACH_BOOK_CALL_URL') ?? 'https://www.gwsconnect24.com/book-a-demo').trim() ||
+      'https://www.gwsconnect24.com/book-a-demo';
     const unsubscribeEmail =
       (this.config.get<string>('OUTREACH_UNSUBSCRIBE_EMAIL') ?? senderEmail).trim() || senderEmail;
+    const unsubscribeUrl =
+      (this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ?? `mailto:${unsubscribeEmail}?subject=Unsubscribe`).trim() ||
+      `mailto:${unsubscribeEmail}?subject=Unsubscribe`;
     const unsubscribeText = unsubscribeUrl
-      ? `To unsubscribe from future messages, use: ${unsubscribeUrl}`
+      ? `To unsubscribe from future messages, click: ${unsubscribeUrl} or reply with "Unsubscribe".`
       : `To unsubscribe from future messages, reply with "unsubscribe" or email ${unsubscribeEmail}.`;
 
     return {
+      companyName,
       senderName,
+      senderTitle,
       senderEmail,
+      phone,
+      website,
       postalAddress,
+      catalogueUrl,
+      bookCallUrl,
+      unsubscribeUrl,
       unsubscribeText,
     };
+  }
+
+  private extractHostCandidate(raw: string): string | null {
+    const value = raw.trim();
+    if (!value) return null;
+
+    const withScheme = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+    try {
+      return new URL(withScheme).hostname;
+    } catch {
+      return null;
+    }
+  }
+
+  private pickDomainLabel(host: string): string {
+    const parts = host
+      .replace(/^www\./i, '')
+      .toLowerCase()
+      .split('.')
+      .filter(Boolean);
+    if (!parts.length) return host;
+    if (parts.length === 1) return parts[0];
+
+    const generic = new Set(['co', 'com', 'net', 'org', 'io', 'biz', 'info', 'gov', 'edu', 'ac']);
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      if (!generic.has(parts[i])) {
+        return parts[i];
+      }
+    }
+
+    return parts[0];
+  }
+
+  private toDisplayCompanyName(raw: string): string {
+    const cleaned = raw
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b(?:incorporated|corporation)\b/gi, (match) =>
+        match.toLowerCase() === 'incorporated' ? 'Inc' : 'Corp',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return cleaned;
+
+    const minorWords = new Set(['and', 'or', 'of', 'the', 'for', 'to']);
+    return cleaned
+      .split(' ')
+      .map((part, index) => {
+        const normalized = part.toLowerCase();
+        if (/^\d+$/.test(part)) return part;
+        if (index > 0 && minorWords.has(normalized)) return normalized;
+        if (/^[a-z]{1,3}$/i.test(part) && part === part.toUpperCase()) return part;
+        return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
+      })
+      .join(' ');
   }
 
   private normalizeCompanyName(raw: string): string {
     const value = raw.trim().replace(/\s+/g, ' ');
     if (!value) return value;
 
-    const domainLike = value.replace(/^www\./i, '').toLowerCase();
-    if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domainLike)) {
-      const withoutTld = domainLike.replace(/\.[a-z]{2,}$/i, '');
-      const label = withoutTld.split('.').pop() ?? withoutTld;
-      return label
-        .replace(/[-_]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+    const host = this.extractHostCandidate(value);
+    if (host) {
+      const label = this.pickDomainLabel(host);
+      return this.toDisplayCompanyName(label);
     }
 
-    return value.replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '').replace(/\s+/g, ' ').trim();
+    const domainLike = value.replace(/^www\./i, '').toLowerCase();
+    if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domainLike)) {
+      const label = this.pickDomainLabel(domainLike);
+      return this.toDisplayCompanyName(label);
+    }
+
+    const stripped = value
+      .replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const slugLike = /[-_]/.test(stripped) || stripped === stripped.toLowerCase();
+    return slugLike ? this.toDisplayCompanyName(stripped) : stripped;
+  }
+
+  private resolveCompanyName(dto: CreateLeadDto): string {
+    const providedName = this.normalizeCompanyName(dto.companyName);
+    const urlHint = this.normalizeCompanyName(dto.domain?.trim() || dto.sourceUrl || '');
+
+    if (!this.isValidCompanyName(providedName) && this.isValidCompanyName(urlHint)) {
+      return urlHint;
+    }
+
+    const rawProvided = dto.companyName.trim();
+    const providedLooksLikeUrl = /^https?:\/\//i.test(rawProvided) || /www\./i.test(rawProvided);
+    const providedLooksNoisy = rawProvided.split(/\s+/).length > 8 || /[|]/.test(rawProvided);
+
+    if ((providedLooksLikeUrl || providedLooksNoisy) && this.isValidCompanyName(urlHint)) {
+      return urlHint;
+    }
+
+    return providedName || urlHint;
+  }
+
+  private isValidCompanyName(value: string): boolean {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized || normalized.length < 2) return false;
+    const blocked = new Set([
+      'home',
+      'about',
+      'contact',
+      'search results',
+      'listing',
+      'directory',
+      'unknown',
+      'www',
+      'app',
+      'shop',
+      'store',
+      'portal',
+      'website',
+    ]);
+    if (blocked.has(normalized)) return false;
+    if (/(best|top|near me|find .* near me)/i.test(normalized)) return false;
+    return true;
   }
 
   async create(dto: CreateLeadDto, options?: { skipEnrichmentQueue?: boolean }): Promise<Lead> {
     const emails = filterBusinessEmails(dto.emails);
     const domain = dto.domain?.trim().toLowerCase() || null;
-    const normalizedCompanyName = this.normalizeCompanyName(dto.companyName).toLowerCase();
+    const resolvedCompanyName = this.resolveCompanyName(dto);
+    const normalizedCompanyLabel = this.normalizeCompanyName(resolvedCompanyName);
+    if (!this.isValidCompanyName(normalizedCompanyLabel)) {
+      throw new BadRequestException('Lead must map to a real company');
+    }
+    if (!emails.length && !dto.contactUrl?.trim()) {
+      throw new BadRequestException('Lead must include at least one contact signal (business email or contact URL)');
+    }
+    const normalizedCompanyName = normalizedCompanyLabel.toLowerCase();
     const mergeCandidateOfId = await this.findDuplicateMergeTarget(normalizedCompanyName, domain, emails);
     const hasInlineScore = typeof dto.score === 'number';
 
@@ -101,7 +234,7 @@ export class LeadsService {
     }
 
     const lead = this.repo.create({
-      companyName: this.normalizeCompanyName(dto.companyName),
+      companyName: normalizedCompanyLabel,
       productName: dto.productName?.trim() || null,
       domain,
       industry: dto.industry ?? null,

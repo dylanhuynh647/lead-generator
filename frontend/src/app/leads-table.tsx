@@ -1,9 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiPost } from "@/lib/api";
+import AddToListModal from "@/components/add-to-list-modal";
+import ModernDropdown from "@/components/modern-dropdown";
+import { getList, type ListSummary } from "@/lib/lists-api";
+import ProgressOverlay from "./progress-overlay";
 
-type Lead = {
+export type Lead = {
   id: string;
   companyName: string;
   productName: string | null;
@@ -16,6 +20,8 @@ type Lead = {
   industry: string | null;
   location: string | null;
 };
+
+type LeadStatusKind = "approved" | "pending" | "denied";
 
 const scoreBands = [40, 50, 60, 70, 80];
 
@@ -31,20 +37,33 @@ function formatScore(score: number | null): string {
 
 function presentStatus(status: string): string {
   const normalized = status.toLowerCase();
-  if (normalized.includes("approved") || normalized.includes("sent")) {
-    return "Sent Email";
+  if (normalized.includes("reject") || normalized.includes("denied")) {
+    return "Denied";
   }
-  return "Pending Review";
+  if (normalized.includes("approved")) {
+    return "Approved";
+  }
+  if (normalized.includes("sent")) {
+    return "Approved";
+  }
+  return "Waiting Approval";
 }
 
-function statusStyle(status: string): string {
-  const display = presentStatus(status).toLowerCase();
+function statusKind(status: string): LeadStatusKind {
+  const normalized = status.toLowerCase();
+  if (normalized.includes("reject") || normalized.includes("denied")) return "denied";
+  if (normalized.includes("approved") || normalized.includes("sent")) return "approved";
+  return "pending";
+}
 
-  if (display.includes("sent")) {
-    return "border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.12)] text-[var(--accent)]";
+function statusStyle(kind: LeadStatusKind): string {
+  if (kind === "approved") {
+    return "border-emerald-300/35 bg-emerald-300/12 text-emerald-100";
   }
-
-  return "border-white/10 bg-white/5 text-white/70";
+  if (kind === "denied") {
+    return "border-rose-300/35 bg-rose-300/12 text-rose-100";
+  }
+  return "border-amber-300/35 bg-amber-300/12 text-amber-100";
 }
 
 function scoreStyle(score: number | null): string {
@@ -61,6 +80,49 @@ function scoreStyle(score: number | null): string {
   }
 
   return "border-white/10 bg-white/5 text-white/75";
+}
+
+function truncateWithEllipsis(value: string | null | undefined, maxLength: number): string {
+  const normalized = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxLength - 3)).trim()}...`;
+}
+
+function isApprovedStatus(status: string): boolean {
+  return status.trim().toLowerCase() === "approved";
+}
+
+function resolveCompanyLink(lead: Lead): string | null {
+  const contact = String(lead.contactUrl ?? "").trim();
+  if (contact) {
+    return /^https?:\/\//i.test(contact) ? contact : `https://${contact}`;
+  }
+
+  const domain = String(lead.domain ?? "").trim().toLowerCase();
+  if (!domain) return null;
+  return `https://${domain}`;
+}
+
+function looksLikeCompanyLabel(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return false;
+  const blocked = new Set([
+    "home",
+    "about",
+    "contact",
+    "search results",
+    "listing",
+    "directory",
+    "unknown",
+  ]);
+  if (blocked.has(normalized)) return false;
+  if (/(best|top|near me|find .* near me)/i.test(normalized)) return false;
+  return true;
+}
+
+function hasContactSignals(lead: Lead): boolean {
+  return lead.emails.length > 0 || String(lead.contactUrl ?? "").trim().length > 0;
 }
 
 type EmailDraft = {
@@ -102,37 +164,148 @@ function EnvelopeIcon() {
   );
 }
 
-export default function LeadsTable({ leads }: { leads: Lead[] }) {
+function LinkIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M12.78 5.53a3.2 3.2 0 0 1 4.52 4.52l-2.16 2.16a3.2 3.2 0 0 1-4.52 0 .75.75 0 1 1 1.06-1.06 1.7 1.7 0 0 0 2.4 0l2.16-2.16a1.7 1.7 0 1 0-2.4-2.4L11.9 8.54a.75.75 0 1 1-1.06-1.06l1.94-1.95Zm-3.4 3.32a.75.75 0 0 1 0 1.06 1.7 1.7 0 0 0 0 2.4.75.75 0 0 1-1.06 1.06 3.2 3.2 0 0 1 0-4.52.75.75 0 0 1 1.06 0Zm-2.21-.06a.75.75 0 0 1 0 1.06L5.23 11.8a1.7 1.7 0 1 0 2.4 2.4l2.16-2.16a1.7 1.7 0 0 0 0-2.4.75.75 0 1 1 1.06-1.06 3.2 3.2 0 0 1 0 4.52L8.69 15.3a3.2 3.2 0 0 1-4.52-4.52l1.94-1.95a.75.75 0 0 1 1.06 0Z" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M7.75 2.75A1.75 1.75 0 0 1 9.5 1h1a1.75 1.75 0 0 1 1.75 1.75V3H16a.75.75 0 0 1 0 1.5h-.58l-.74 11.02A2.5 2.5 0 0 1 12.18 18H7.82a2.5 2.5 0 0 1-2.5-2.48L4.58 4.5H4a.75.75 0 1 1 0-1.5h3.75v-.25Zm1.5.25h1.5v-.25a.25.25 0 0 0-.25-.25h-1a.25.25 0 0 0-.25.25V3Zm-2.42 1.5.72 10.92c.02.53.46.95.99.95h4.36c.53 0 .97-.42.99-.95l.72-10.92H6.83ZM8.75 7a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5A.75.75 0 0 1 8.75 7Zm2.5 0a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75Z" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M16.7 5.29a1 1 0 0 1 .01 1.42l-7.2 7.3a1 1 0 0 1-1.42 0L3.3 9.12a1 1 0 0 1 1.4-1.43l4.1 4.04 6.5-6.57a1 1 0 0 1 1.4-.01Z" />
+    </svg>
+  );
+}
+
+function DenyIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm5.67 8a5.64 5.64 0 0 1-1.03 3.23L6.77 5.36A5.67 5.67 0 0 1 15.67 10ZM4.33 10c0-1.2.38-2.3 1.03-3.23l7.87 7.87A5.67 5.67 0 0 1 4.33 10Z" />
+    </svg>
+  );
+}
+
+function SendIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M17.58 2.42a1 1 0 0 0-1.04-.24L2.96 7.53a1 1 0 0 0 .04 1.87l5.2 1.77 1.77 5.2a1 1 0 0 0 1.87.04l5.34-13.58a1 1 0 0 0-.24-1.04ZM9.41 10.6 4.62 8.97l10.72-4.22-5.93 5.85Zm1.62 4.78-1.63-4.79 5.86-5.92-4.23 10.71Z" />
+    </svg>
+  );
+}
+
+function PendingIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 3a.75.75 0 0 1 .75.75v3.94l2.37 1.36a.75.75 0 1 1-.74 1.3l-2.75-1.58a.75.75 0 0 1-.38-.65V5.75A.75.75 0 0 1 10 5Z" />
+    </svg>
+  );
+}
+
+function FilterIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M2.75 4.25A1.25 1.25 0 0 1 4 3h12a1.25 1.25 0 0 1 .96 2.05L12 10.86v4.39a.75.75 0 0 1-1.22.58l-2-1.6a.75.75 0 0 1-.28-.58v-2.8L3.04 5.05a1.25 1.25 0 0 1-.29-1.35Z" />
+    </svg>
+  );
+}
+
+type LeadsTableProps = {
+  leads: Lead[];
+  lists: ListSummary[];
+};
+
+export default function LeadsTable({ leads, lists }: LeadsTableProps) {
+  const [allLeads, setAllLeads] = useState<Lead[]>(leads);
+  const [tableLeads, setTableLeads] = useState<Lead[]>(leads);
+  const [selectedListId, setSelectedListId] = useState("");
+  const [listLeadsById, setListLeadsById] = useState<Record<string, Lead[]>>({});
+  const [listLoadingId, setListLoadingId] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
+  const [showAddToListModal, setShowAddToListModal] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
   const [selectedBands, setSelectedBands] = useState<number[]>([]);
   const [companyQuery, setCompanyQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [bulkActionInFlight, setBulkActionInFlight] = useState<
+    "idle" | "approving" | "denying" | "deleting"
+  >("idle");
+  const [bulkActionNotice, setBulkActionNotice] = useState<string | null>(null);
+  const [bulkActionError, setBulkActionError] = useState<string | null>(null);
   const [draftLead, setDraftLead] = useState<Lead | null>(null);
   const [draftsByLeadId, setDraftsByLeadId] = useState<Record<string, EmailDraft>>({});
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsError, setDraftsError] = useState<string | null>(null);
   const [regeneratingDraft, setRegeneratingDraft] = useState(false);
+  const [emailProgressStage, setEmailProgressStage] = useState<"idle" | "generating" | "regenerating">("idle");
   const [workingDraftsByLeadId, setWorkingDraftsByLeadId] = useState<Record<string, WorkingDraft>>({});
   const [recipientInput, setRecipientInput] = useState("");
   const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null);
   const pageSize = 8;
+  const selectedListIdRef = useRef(selectedListId);
+
+  useEffect(() => {
+    selectedListIdRef.current = selectedListId;
+  }, [selectedListId]);
+
+  const listOptions = useMemo(() => {
+    return [
+      { value: "", label: `All leads (${allLeads.length})` },
+      ...lists.map((list) => ({
+        value: list.id,
+        label: `${list.name} (${list.itemCount} leads)`,
+      })),
+    ];
+  }, [allLeads.length, lists]);
 
   const productOptions = useMemo(() => {
-    return Array.from(new Set(leads.map((lead) => lead.productName ?? "Unassigned"))).sort((a, b) =>
+    return Array.from(new Set(tableLeads.map((lead) => lead.productName ?? "Unassigned"))).sort((a, b) =>
       a.localeCompare(b),
     );
-  }, [leads]);
+  }, [tableLeads]);
 
   const filteredLeads = useMemo(() => {
     const normalizedQuery = companyQuery.trim().toLowerCase();
 
-    return leads.filter((lead) => {
+    return tableLeads.filter((lead) => {
+      const qualityMatch = looksLikeCompanyLabel(lead.companyName) && hasContactSignals(lead);
       const productLabel = lead.productName ?? "Unassigned";
       const productMatch = !selectedProducts.length || selectedProducts.includes(productLabel);
       const companyMatch = !normalizedQuery || lead.companyName.toLowerCase().includes(normalizedQuery);
-      return companyMatch && productMatch && matchesScore(lead.score, selectedBands);
+      return qualityMatch && companyMatch && productMatch && matchesScore(lead.score, selectedBands);
     });
-  }, [companyQuery, leads, selectedBands, selectedProducts]);
+  }, [companyQuery, tableLeads, selectedBands, selectedProducts]);
+
+  const selectedLeadSet = useMemo(() => new Set(selectedLeadIds), [selectedLeadIds]);
+  const selectedLeads = useMemo(
+    () => tableLeads.filter((lead) => selectedLeadSet.has(lead.id)),
+    [selectedLeadSet, tableLeads],
+  );
+  const filteredLeadIds = useMemo(() => filteredLeads.map((lead) => lead.id), [filteredLeads]);
+  const allFilteredSelected =
+    filteredLeadIds.length > 0 && filteredLeadIds.every((leadId) => selectedLeadSet.has(leadId));
+  const canBulkSend =
+    selectedLeads.length === 1 && selectedLeads.every((lead) => isApprovedStatus(lead.status));
+  const sendEligibilityMessage =
+    selectedLeads.length === 0
+      ? null
+      : selectedLeads.length > 1
+        ? "Only one email can be sent at a time, and the selected email must be approved before sending."
+        : !isApprovedStatus(selectedLeads[0]?.status ?? "")
+          ? "Selected email must be approved before sending."
+          : null;
 
   const totalPages = Math.max(1, Math.ceil(filteredLeads.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -153,24 +326,44 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
     if (draftsByLeadId[draftLead.id]) return;
 
     setDraftsLoading(true);
+    setEmailProgressStage("generating");
     setDraftsError(null);
 
     try {
       const response = await apiPost<EmailDraftsResponse>("/leads/email-drafts", {
         leadIds: [draftLead.id],
       });
-      const map: Record<string, EmailDraft> = { ...draftsByLeadId };
-      for (const draft of response.drafts ?? []) {
-        map[draft.leadId] = draft;
-      }
-      setDraftsByLeadId(map);
+      setDraftsByLeadId((prev) => {
+        const map: Record<string, EmailDraft> = { ...prev };
+        for (const draft of response.drafts ?? []) {
+          map[draft.leadId] = draft;
+        }
+        return map;
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to generate email drafts.";
       setDraftsError(message);
     } finally {
       setDraftsLoading(false);
+      setEmailProgressStage("idle");
     }
   }, [draftLead, draftsByLeadId]);
+
+  useEffect(() => {
+    setAllLeads(leads);
+    if (!selectedListIdRef.current) {
+      setTableLeads(leads);
+    }
+  }, [leads]);
+
+  useEffect(() => {
+    if (selectedListId) return;
+    setTableLeads(allLeads);
+  }, [allLeads, selectedListId]);
+
+  useEffect(() => {
+    setSelectedLeadIds((prev) => prev.filter((id) => tableLeads.some((lead) => lead.id === id)));
+  }, [tableLeads]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -210,6 +403,70 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
       },
     }));
   }, [draftLead, draftsByLeadId, workingDraftsByLeadId]);
+
+  async function handleListChange(nextListId: string) {
+    if (nextListId === selectedListId) return;
+
+    const previousListId = selectedListId;
+    setSelectedListId(nextListId);
+    selectedListIdRef.current = nextListId;
+    setSelectedLeadIds([]);
+    setCurrentPage(1);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+    setListError(null);
+
+    if (!nextListId) {
+      setListLoadingId(null);
+      setTableLeads(allLeads);
+      return;
+    }
+
+    const cached = listLeadsById[nextListId];
+    if (cached) {
+      setListLoadingId(null);
+      setTableLeads(cached);
+      return;
+    }
+
+    setListLoadingId(nextListId);
+
+    try {
+      const data = await getList(nextListId);
+      const normalizedLeads = data.items.map((item) => item.lead as Lead);
+      setListLeadsById((current) => ({
+        ...current,
+        [nextListId]: normalizedLeads,
+      }));
+
+      if (selectedListIdRef.current === nextListId) {
+        setTableLeads(normalizedLeads);
+      }
+    } catch (err) {
+      if (selectedListIdRef.current === nextListId) {
+        setSelectedListId(previousListId);
+        selectedListIdRef.current = previousListId;
+        setTableLeads(previousListId ? listLeadsById[previousListId] ?? allLeads : allLeads);
+        setListError(err instanceof Error ? err.message : "Failed to load list view");
+      }
+    } finally {
+      if (selectedListIdRef.current === nextListId) {
+        setListLoadingId(null);
+      }
+    }
+  }
+
+  function updateLeadCollections(mutator: (lead: Lead) => Lead | null) {
+    setAllLeads((current) => current.map(mutator).filter((lead): lead is Lead => lead !== null));
+    setTableLeads((current) => current.map(mutator).filter((lead): lead is Lead => lead !== null));
+    setListLeadsById((current) => {
+      const next: Record<string, Lead[]> = {};
+      for (const [listId, leadsForList] of Object.entries(current)) {
+        next[listId] = leadsForList.map(mutator).filter((lead): lead is Lead => lead !== null);
+      }
+      return next;
+    });
+  }
 
   function closeDraftModal() {
     setDraftLead(null);
@@ -296,6 +553,7 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
     if (!draftLead) return;
 
     setRegeneratingDraft(true);
+    setEmailProgressStage("regenerating");
     setDraftsError(null);
     setDraftSavedNotice(null);
 
@@ -329,6 +587,7 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
       setDraftsError(message);
     } finally {
       setRegeneratingDraft(false);
+      setEmailProgressStage("idle");
     }
   }
 
@@ -348,8 +607,134 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
     setCompanyQuery("");
   }
 
+  function toggleLeadSelection(leadId: string) {
+    setSelectedLeadIds((current) =>
+      current.includes(leadId) ? current.filter((id) => id !== leadId) : [...current, leadId],
+    );
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+  }
+
+  function toggleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      setSelectedLeadIds((current) => current.filter((id) => !filteredLeadIds.includes(id)));
+      return;
+    }
+
+    const next = new Set(selectedLeadIds);
+    for (const id of filteredLeadIds) {
+      next.add(id);
+    }
+    setSelectedLeadIds(Array.from(next));
+  }
+
+  async function applyBulkAction(action: "approve" | "reject" | "delete") {
+    if (!selectedLeadIds.length) return;
+
+    setBulkActionInFlight(
+      action === "approve" ? "approving" : action === "reject" ? "denying" : "deleting",
+    );
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+
+    try {
+      await apiPost<{ updated: number }>("/leads/bulk", {
+        ids: selectedLeadIds,
+        action,
+      });
+
+      const selectedIds = new Set(selectedLeadIds);
+      if (action === "delete") {
+        updateLeadCollections((lead) => (selectedIds.has(lead.id) ? null : lead));
+      } else if (action === "approve") {
+        updateLeadCollections((lead) =>
+          selectedIds.has(lead.id)
+            ? {
+                ...lead,
+                status: "approved",
+              }
+            : lead,
+        );
+      } else {
+        updateLeadCollections((lead) =>
+          selectedIds.has(lead.id)
+            ? {
+                ...lead,
+                status: "rejected",
+              }
+            : lead,
+        );
+      }
+
+      if (action === "delete") {
+        if (draftLead && selectedLeadSet.has(draftLead.id)) {
+          closeDraftModal();
+        }
+        setBulkActionNotice(`Deleted ${selectedLeadIds.length} selected leads.`);
+      } else if (action === "approve") {
+        setBulkActionNotice(`Approved ${selectedLeadIds.length} selected leads.`);
+      } else {
+        setBulkActionNotice(`Denied ${selectedLeadIds.length} selected leads.`);
+      }
+
+      if (action === "delete") {
+        setDraftsByLeadId((current) => {
+          const next: Record<string, EmailDraft> = { ...current };
+          for (const id of selectedLeadIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        setWorkingDraftsByLeadId((current) => {
+          const next: Record<string, WorkingDraft> = { ...current };
+          for (const id of selectedLeadIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+
+      setSelectedLeadIds([]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Bulk action failed.";
+      setBulkActionError(message);
+    } finally {
+      setBulkActionInFlight("idle");
+    }
+  }
+
+  function triggerBulkSendNoop() {
+    if (!canBulkSend) {
+      setBulkActionNotice(null);
+      setBulkActionError(
+        sendEligibilityMessage ??
+          "Selected email must be approved before sending.",
+      );
+      return;
+    }
+    setBulkActionError(null);
+    setBulkActionNotice("Bulk send is intentionally disabled in this build.");
+  }
+
+  function triggerSingleSendNoop(lead: Lead) {
+    if (!isApprovedStatus(lead.status)) {
+      setBulkActionNotice(null);
+      setBulkActionError("Only approved leads can be sent.");
+      return;
+    }
+    setBulkActionError(null);
+    setBulkActionNotice("Direct send is intentionally disabled in this build.");
+  }
+
   const showingStart = filteredLeads.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const showingEnd = Math.min(safePage * pageSize, filteredLeads.length);
+  const emailProgress = emailProgressStage === "regenerating" ? 82 : 56;
+  const emailStatusLabel =
+    emailProgressStage === "regenerating"
+      ? "Regenerating email draft"
+      : "Generating email draft";
+  const activeFilterCount =
+    selectedProducts.length + selectedBands.length + (companyQuery.trim() ? 1 : 0) + (selectedListId ? 1 : 0);
 
   return (
     <section className="overflow-hidden rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.88)] shadow-[0_24px_90px_rgba(3,8,20,0.32)]">
@@ -367,8 +752,18 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-white/65">
             <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">
-              {filteredLeads.length} of {leads.length} leads
+              {filteredLeads.length} of {tableLeads.length} leads
             </span>
+            <button
+              type="button"
+              onClick={() => setFiltersExpanded((current) => !current)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-white/80 transition hover:bg-white/10"
+              aria-expanded={filtersExpanded}
+              aria-label="Toggle filters"
+            >
+              <FilterIcon />
+              Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            </button>
             <button
               type="button"
               onClick={clearFilters}
@@ -379,142 +774,312 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
           </div>
         </div>
 
-        <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
-          <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              Search by company name
+        {filtersExpanded ? (
+          <>
+            <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-end">
+              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Inventory view
+                </span>
+                <div className="mt-2">
+                  <ModernDropdown
+                    value={selectedListId}
+                    onChange={(value) => {
+                      void handleListChange(value);
+                    }}
+                    options={listOptions}
+                    ariaLabel="Select lead inventory view"
+                  />
+                </div>
+              </label>
+
+              <div className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.58)] px-4 py-3 text-xs text-white/65">
+                <p className="uppercase tracking-[0.22em] text-white/45">View status</p>
+                <p className="mt-2 text-white/75">
+                  {listLoadingId
+                    ? "Loading selected list..."
+                    : listError
+                      ? listError
+                      : "Switch between the full inventory and any saved list."}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
+              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Search by company name
+                </span>
+                <input
+                  value={companyQuery}
+                  onChange={(event) => setCompanyQuery(event.target.value)}
+                  placeholder="Type a company name"
+                  className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
+                />
+              </label>
+
+              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  Product
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {productOptions.map((product) => {
+                    const active = selectedProducts.includes(product);
+                    return (
+                      <button
+                        key={product}
+                        type="button"
+                        onClick={() => toggleValue(product, selectedProducts, setSelectedProducts)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          active
+                            ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
+                            : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
+                        }`}
+                        aria-pressed={active}
+                      >
+                        {product}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  AI score
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {scoreBands.map((band) => {
+                    const active = selectedBands.includes(band);
+                    return (
+                      <button
+                        key={band}
+                        type="button"
+                        onClick={() => toggleBand(band)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          active
+                            ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
+                            : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
+                        }`}
+                        aria-pressed={active}
+                      >
+                        {band}+
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        <div className="mt-4 rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.58)] px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-white/70">
+            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">
+              {selectedLeadIds.length} selected
             </span>
-            <input
-              value={companyQuery}
-              onChange={(event) => setCompanyQuery(event.target.value)}
-              placeholder="Type a company name"
-              className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
-            />
-          </label>
-
-          <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              Product
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {productOptions.map((product) => {
-                const active = selectedProducts.includes(product);
-                return (
-                  <button
-                    key={product}
-                    type="button"
-                    onClick={() => toggleValue(product, selectedProducts, setSelectedProducts)}
-                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                      active
-                        ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
-                        : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
-                    }`}
-                    aria-pressed={active}
-                  >
-                    {product}
-                  </button>
-                );
-              })}
-            </div>
+            <button
+              type="button"
+              onClick={toggleSelectAllFiltered}
+              disabled={!filteredLeadIds.length}
+              className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {allFilteredSelected ? "Clear selected filtered" : "Select all filtered"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddToListModal(true)}
+              disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
+              className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Add to list
+            </button>
+            <button
+              type="button"
+              onClick={() => void applyBulkAction("delete")}
+              disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/35 bg-rose-300/10 px-3 py-1 text-rose-100 transition hover:bg-rose-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <TrashIcon />
+              {bulkActionInFlight === "deleting" ? "Deleting..." : "Delete from table"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void applyBulkAction("approve")}
+              disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/35 bg-emerald-300/10 px-3 py-1 text-emerald-100 transition hover:bg-emerald-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <CheckIcon />
+              {bulkActionInFlight === "approving" ? "Approving..." : "Approve status"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void applyBulkAction("reject")}
+              disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/35 bg-rose-300/10 px-3 py-1 text-rose-100 transition hover:bg-rose-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <DenyIcon />
+              {bulkActionInFlight === "denying" ? "Denying..." : "Deny approval"}
+            </button>
+            <button
+              type="button"
+              onClick={triggerBulkSendNoop}
+              disabled={!canBulkSend || bulkActionInFlight !== "idle"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-3 py-1 text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.24)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <SendIcon />
+              Send selected emails
+            </button>
           </div>
 
-          <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-              AI score
+          {!canBulkSend && selectedLeadIds.length > 0 ? (
+            <p className="mt-2 text-xs text-white/55">
+              {sendEligibilityMessage ?? "Selected email must be approved before sending."}
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {scoreBands.map((band) => {
-                const active = selectedBands.includes(band);
-                return (
-                  <button
-                    key={band}
-                    type="button"
-                    onClick={() => toggleBand(band)}
-                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                      active
-                        ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
-                        : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
-                    }`}
-                    aria-pressed={active}
-                  >
-                    {band}+
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          ) : null}
+          {bulkActionError ? <p className="mt-2 text-xs text-rose-300">{bulkActionError}</p> : null}
+          {bulkActionNotice ? <p className="mt-2 text-xs text-emerald-300">{bulkActionNotice}</p> : null}
         </div>
       </div>
 
       <div className="overflow-x-auto">
-        <table className="min-w-full border-separate border-spacing-0 text-left text-sm">
+        <table className="min-w-full table-fixed border-separate border-spacing-0 text-left text-sm">
           <thead className="bg-[rgba(8,18,41,0.98)] backdrop-blur">
             <tr className="text-xs uppercase tracking-[0.18em] text-white/45">
-              <th className="border-b border-white/10 px-5 py-4 font-medium">Company</th>
-              <th className="border-b border-white/10 px-5 py-4 font-medium">Product</th>
-              <th className="border-b border-white/10 px-5 py-4 font-medium">Emails</th>
-              <th className="border-b border-white/10 px-5 py-4 font-medium">AI score</th>
-              <th className="border-b border-white/10 px-5 py-4 font-medium">Status</th>
-              <th className="border-b border-white/10 px-5 py-4 font-medium">Draft</th>
+              <th className="w-[52px] border-b border-white/10 px-3 py-4 font-medium text-center">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  aria-label="Select all filtered leads"
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+              </th>
+              <th className="w-[22%] border-b border-white/10 px-5 py-4 font-medium">Company</th>
+              <th className="w-[16%] border-b border-white/10 px-5 py-4 font-medium">Product</th>
+              <th className="w-[26%] border-b border-white/10 px-5 py-4 font-medium">Emails</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">AI score</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Status</th>
+              <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Company link</th>
             </tr>
           </thead>
           <tbody>
             {pageLeads.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-5 py-16 text-center text-white/50">
+                <td colSpan={7} className="px-5 py-16 text-center text-white/50">
                   No leads match the selected filters.
                 </td>
               </tr>
             ) : (
-              pageLeads.map((lead) => (
-                <tr key={lead.id} className="border-b border-white/8 transition hover:bg-white/[0.03]">
-                  <td className="px-5 py-4 align-top">
-                    <div className="font-medium text-white">{lead.companyName}</div>
-                    <div className="mt-1 text-xs text-white/50">
-                      {lead.domain ?? "No domain captured"}
-                    </div>
-                  </td>
-                  <td className="px-5 py-4 align-top text-white/72">
-                    <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs">
-                      {lead.productName ?? "Unassigned"}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 align-top text-white/72">
-                    <div className="flex items-center gap-3">
-                      <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/80">
-                        {lead.emails.length ? `${lead.emails.length} captured` : "No emails"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setDraftLead(lead)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[rgba(245,184,0,0.38)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.22)]"
-                        aria-label={`Open draft email for ${lead.companyName}`}
+              pageLeads.map((lead) => {
+                const companyLink = resolveCompanyLink(lead);
+                const leadStatusKind = statusKind(lead.status);
+                const leadStatusLabel = presentStatus(lead.status);
+
+                return (
+                  <tr key={lead.id} className="border-b border-white/8 transition hover:bg-white/[0.03]">
+                    <td className="px-3 py-4 align-top text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedLeadSet.has(lead.id)}
+                        onChange={() => toggleLeadSelection(lead.id)}
+                        aria-label={`Select ${lead.companyName}`}
+                        className="h-4 w-4 accent-[var(--accent)]"
+                      />
+                    </td>
+                    <td className="px-5 py-4 align-top">
+                      <div
+                        className="max-w-[230px] truncate font-medium text-white"
+                        title={lead.companyName}
                       >
-                        <EnvelopeIcon />
-                      </button>
-                    </div>
-                  </td>
-                  <td className="px-5 py-4 align-top">
-                    <span className={`rounded-full border px-3 py-1 text-xs ${scoreStyle(lead.score)}`}>
-                      {formatScore(lead.score)}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 align-top">
-                    <span className={`rounded-full border px-3 py-1 text-xs ${statusStyle(lead.status)}`}>
-                      {presentStatus(lead.status)}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 align-top text-white/45">
-                    <button
-                      type="button"
-                      onClick={() => setDraftLead(lead)}
-                      className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/75 transition hover:border-white/20 hover:bg-white/8"
-                    >
-                      Preview draft
-                    </button>
-                  </td>
-                </tr>
-              ))
+                        {truncateWithEllipsis(lead.companyName, 36)}
+                      </div>
+                      <div
+                        className="mt-1 max-w-[230px] truncate text-xs text-white/50"
+                        title={lead.domain ?? "No domain captured"}
+                      >
+                        {truncateWithEllipsis(lead.domain ?? "No domain captured", 42)}
+                      </div>
+                    </td>
+                    <td className="px-5 py-4 align-top text-white/72">
+                      <span
+                        className="inline-block max-w-[170px] truncate rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs"
+                        title={lead.productName ?? "Unassigned"}
+                      >
+                        {truncateWithEllipsis(lead.productName ?? "Unassigned", 20)}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 align-top text-white/72">
+                      <div className="flex max-w-[320px] items-start gap-3">
+                        <div>
+                          <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/80">
+                            {lead.emails.length ? `${lead.emails.length} captured` : "No emails"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDraftLead(lead)}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[rgba(245,184,0,0.38)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.22)]"
+                            aria-label={`Open draft email for ${lead.companyName}`}
+                            title="Preview draft"
+                          >
+                            <EnvelopeIcon />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => triggerSingleSendNoop(lead)}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-emerald-300/35 bg-emerald-300/10 text-emerald-100 transition hover:bg-emerald-300/20 disabled:cursor-not-allowed disabled:opacity-45"
+                            disabled={!isApprovedStatus(lead.status)}
+                            aria-label={`Send email to ${lead.companyName}`}
+                            title={isApprovedStatus(lead.status) ? "Send" : "Approve to enable send"}
+                          >
+                            <SendIcon />
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-5 py-4 align-middle text-center">
+                      <span className={`inline-flex h-8 min-w-[96px] items-center justify-center rounded-full border px-3 text-xs ${scoreStyle(lead.score)}`}>
+                        {formatScore(lead.score)}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 align-middle text-center">
+                      <span
+                        className={`inline-flex h-9 w-9 items-center justify-center rounded-full border ${statusStyle(
+                          leadStatusKind,
+                        )}`}
+                        title={leadStatusLabel}
+                        aria-label={leadStatusLabel}
+                      >
+                        {leadStatusKind === "approved" ? (
+                          <CheckIcon />
+                        ) : leadStatusKind === "denied" ? (
+                          <DenyIcon />
+                        ) : (
+                          <PendingIcon />
+                        )}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 align-middle text-center text-white/65">
+                      {companyLink ? (
+                        <a
+                          href={companyLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/7 text-white/85 transition hover:border-white/25 hover:bg-white/14"
+                          aria-label={`Open company link for ${lead.companyName}`}
+                          title="Open company"
+                        >
+                          <LinkIcon />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-white/45">Unavailable</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -724,6 +1289,31 @@ export default function LeadsTable({ leads }: { leads: Lead[] }) {
           </div>
         </div>
       ) : null}
+
+      <AddToListModal
+        isOpen={showAddToListModal}
+        onClose={() => setShowAddToListModal(false)}
+        leadIds={selectedLeadIds}
+        onSuccess={() => {
+          setBulkActionError(null);
+          setBulkActionNotice(
+            `Added ${selectedLeadIds.length} selected lead${selectedLeadIds.length === 1 ? "" : "s"} to a list.`,
+          );
+        }}
+      />
+
+      <ProgressOverlay
+        open={emailProgressStage !== "idle"}
+        title="Preparing Email Draft"
+        progress={emailProgress}
+        statusLabel={emailStatusLabel}
+        rotatingMessages={[
+          "Loading selected lead context...",
+          "Processing compliance and personalization...",
+          "Enriching email content...",
+          "Finalizing draft output...",
+        ]}
+      />
     </section>
   );
 }

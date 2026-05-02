@@ -13,12 +13,11 @@ export default function ScrollGuide() {
 
     const anim = anime({
       targets: el,
-      translateY: [0, 8],
-      opacity: [1, 0.6],
-      easing: 'easeInOutSine',
-      duration: 900,
-      direction: 'alternate',
-      loop: true,
+      translateY: [0, window.innerHeight + 100],
+      opacity: [1, 0],
+      easing: 'easeInQuad',
+      duration: 2000,
+      loop: false,
     });
 
     return () => anim.pause();

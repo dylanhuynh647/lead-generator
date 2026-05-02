@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type ProgressOverlayProps = {
   open: boolean;
@@ -31,6 +31,17 @@ export default function ProgressOverlay({
     return filtered.length > 0 ? filtered : ["Processing..."];
   }, [rotatingMessages]);
 
+  const safeProgressRef = useRef(safeProgress);
+  const safeMessagesLengthRef = useRef(safeMessages.length);
+
+  useEffect(() => {
+    safeProgressRef.current = safeProgress;
+  }, [safeProgress]);
+
+  useEffect(() => {
+    safeMessagesLengthRef.current = safeMessages.length;
+  }, [safeMessages.length]);
+
   useEffect(() => {
     if (!open) {
       setMessageIndex(0);
@@ -39,29 +50,35 @@ export default function ProgressOverlay({
     }
 
     const messageTimer = setInterval(() => {
-      setMessageIndex((prev) => (prev + 1) % safeMessages.length);
+      setMessageIndex((prev) => {
+        const nextLength = safeMessagesLengthRef.current;
+        if (nextLength <= 1) return 0;
+        return (prev + 1) % nextLength;
+      });
     }, 1300);
 
     return () => {
       clearInterval(messageTimer);
     };
-  }, [open, safeMessages.length]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
 
     const progressTimer = setInterval(() => {
       setDisplayedProgress((prev) => {
-        if (prev >= safeProgress) return safeProgress;
-        const delta = Math.max(1, Math.trunc((safeProgress - prev) / 4));
-        return Math.min(safeProgress, prev + delta);
+        const target = safeProgressRef.current;
+        if (prev === target) return prev;
+        if (prev > target) return target;
+        const delta = Math.max(1, Math.trunc((target - prev) / 4));
+        return Math.min(target, prev + delta);
       });
     }, 120);
 
     return () => {
       clearInterval(progressTimer);
     };
-  }, [open, safeProgress]);
+  }, [open]);
 
   if (!open) {
     return null;

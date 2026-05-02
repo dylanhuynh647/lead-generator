@@ -398,9 +398,6 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     if (!draftLead) return;
 
     const leadId = draftLead.id;
-    const current = workingDraftsByLeadId[leadId];
-    if (current?.dirty) return;
-
     const source = draftsByLeadId[leadId] ?? {
       leadId,
       subject: "",
@@ -408,17 +405,34 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
       recipients: uniqueEmails(draftLead.emails),
     };
 
-    setWorkingDraftsByLeadId((prev) => ({
-      ...prev,
-      [leadId]: {
-        leadId: source.leadId,
-        subject: source.subject,
-        body: source.body,
-        recipients: uniqueEmails(source.recipients),
-        dirty: false,
-      },
-    }));
-  }, [draftLead, draftsByLeadId, workingDraftsByLeadId]);
+    setWorkingDraftsByLeadId((prev) => {
+      const current = prev[leadId];
+      if (current?.dirty) return prev;
+
+      const nextRecipients = uniqueEmails(source.recipients);
+      const isUnchanged =
+        !!current &&
+        current.leadId === source.leadId &&
+        current.subject === source.subject &&
+        current.body === source.body &&
+        current.dirty === false &&
+        current.recipients.length === nextRecipients.length &&
+        current.recipients.every((value, index) => value === nextRecipients[index]);
+
+      if (isUnchanged) return prev;
+
+      return {
+        ...prev,
+        [leadId]: {
+          leadId: source.leadId,
+          subject: source.subject,
+          body: source.body,
+          recipients: nextRecipients,
+          dirty: false,
+        },
+      };
+    });
+  }, [draftLead, draftsByLeadId]);
 
   async function handleListChange(nextListId: string) {
     if (nextListId === selectedListId) return;

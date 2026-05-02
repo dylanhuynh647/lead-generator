@@ -9,7 +9,7 @@ import { ScrapeJob } from '../entities/scrape-job.entity';
 import { LeadsService } from '../leads/leads.service';
 import { CreateLeadDto } from '../leads/dto/create-lead.dto';
 import { DirectoryAdapter } from './directory.adapter';
-import { MapsAdapter } from './maps.adapter';
+import { GoogleSearchAdapter } from './google-search.adapter';
 import { ProspectFitVerifierService } from './prospect-fit-verifier.service';
 import { Tier2AgentService } from './tier2-agent.service';
 import type { WebsiteLeadPayload } from './website.adapter';
@@ -40,18 +40,30 @@ export class ScrapeRunnerService {
 
   private isPhysicalWholesaleTarget(profile: ProductProfile | null): boolean {
     if (!profile) return false;
-    const text = [profile.productName, profile.productCategory ?? '', ...(profile.targetIndustries ?? []), ...(profile.fitKeywords ?? [])]
+    const text = [
+      profile.productName,
+      profile.productCategory ?? '',
+      ...(profile.targetIndustries ?? []),
+      ...(profile.fitKeywords ?? []),
+    ]
       .join(' ')
       .toLowerCase();
 
-    const physicalSignals = /(apparel|clothing|garment|fashion|textile|uniform|retail|wholesale|private\s*label|consumer\s*goods|merchandise|footwear|shoes)/i;
-    const digitalSignals = /(software|saas|platform|api|cloud|it\s*services|consulting|automation|fintech|crypto|blockchain|web3)/i;
+    const physicalSignals =
+      /(apparel|clothing|garment|fashion|textile|uniform|retail|wholesale|private\s*label|consumer\s*goods|merchandise|footwear|shoes)/i;
+    const digitalSignals =
+      /(software|saas|platform|api|cloud|it\s*services|consulting|automation|fintech|crypto|blockchain|web3)/i;
 
     return physicalSignals.test(text) && !digitalSignals.test(text);
   }
 
-  private matchesTargetRegion(location: string | undefined, profile: ProductProfile | null): boolean {
-    const regions = (profile?.targetRegions ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
+  private matchesTargetRegion(
+    location: string | undefined,
+    profile: ProductProfile | null,
+  ): boolean {
+    const regions = (profile?.targetRegions ?? [])
+      .map((r) => r.trim().toLowerCase())
+      .filter(Boolean);
     if (!regions.length) return true;
     const loc = (location ?? '').trim().toLowerCase();
     if (!loc) return false;
@@ -59,7 +71,8 @@ export class ScrapeRunnerService {
     return regions.some((region) => {
       if (loc.includes(region)) return true;
       if (region.includes('ontario')) {
-        const europeanSignals = /(belgium|brussels|france|germany|italy|spain|netherlands|amsterdam|paris|berlin|madrid|rome|europe|eu\b|uk\b|united kingdom|england)/i;
+        const europeanSignals =
+          /(belgium|brussels|france|germany|italy|spain|netherlands|amsterdam|paris|berlin|madrid|rome|europe|eu\b|uk\b|united kingdom|england)/i;
         if (europeanSignals.test(loc)) return false;
 
         const ontarioSignals =
@@ -69,14 +82,21 @@ export class ScrapeRunnerService {
         if (ontarioSignals.test(loc)) return true;
 
         // If the location is text-heavy, require an explicit Canada hint to avoid EU drift.
-        return canadaSignal.test(loc) && /(toronto|ottawa|hamilton|ontario)/i.test(loc);
+        return (
+          canadaSignal.test(loc) &&
+          /(toronto|ottawa|hamilton|ontario)/i.test(loc)
+        );
       }
       return false;
     });
   }
 
   private hasOntarioSearchSignal(payload: WebsiteLeadPayload): boolean {
-    const text = [payload.searchQuery ?? '', payload.sourceUrl ?? '', payload.companyName ?? '']
+    const text = [
+      payload.searchQuery ?? '',
+      payload.sourceUrl ?? '',
+      payload.companyName ?? '',
+    ]
       .join(' ')
       .toLowerCase();
     return /(ontario|toronto|ottawa|hamilton|mississauga|brampton|kitchener|waterloo|windsor|markham|vaughan|oakville|burlington|canada)/i.test(
@@ -84,7 +104,10 @@ export class ScrapeRunnerService {
     );
   }
 
-  private hasMassMarketApparelSignal(payload: WebsiteLeadPayload, profile: ProductProfile | null): boolean {
+  private hasMassMarketApparelSignal(
+    payload: WebsiteLeadPayload,
+    profile: ProductProfile | null,
+  ): boolean {
     const text = [
       payload.searchQuery ?? '',
       payload.initialSummary ?? '',
@@ -97,13 +120,19 @@ export class ScrapeRunnerService {
       .join(' ')
       .toLowerCase();
 
-    const productSignals = /(shirt|t-?shirt|apparel|clothing|garment|uniform|dress shirt|button\s*down)/i;
-    const channelSignals = /(wholesale|distributor|supplier|private label|value apparel|discount|mass market|general merchandise|retail buyer)/i;
+    const productSignals =
+      /(shirt|t-?shirt|apparel|clothing|garment|uniform|dress shirt|button\s*down)/i;
+    const channelSignals =
+      /(wholesale|distributor|supplier|private label|value apparel|discount|mass market|general merchandise|retail buyer)/i;
     return productSignals.test(text) && channelSignals.test(text);
   }
 
   private isIrrelevantDomain(payload: WebsiteLeadPayload): boolean {
-    const text = [payload.domain ?? '', payload.sourceUrl ?? '', payload.companyName ?? '']
+    const text = [
+      payload.domain ?? '',
+      payload.sourceUrl ?? '',
+      payload.companyName ?? '',
+    ]
       .join(' ')
       .toLowerCase();
     return /(clinic|hospital|healthsystem|medical|pharma|software|saas|fintech|bank|insurance|dictionary|thesaurus|wikipedia|reddit|quora|restaurant|cafe|bakery|catering|foodservice|grocery|zmenu|menuwithprice|allmenus|menuism)/i.test(
@@ -132,18 +161,29 @@ export class ScrapeRunnerService {
     ]);
     if (generic.has(trimmed.toLowerCase())) return false;
 
-    if (/(^|\s)(best|top|near me|in ontario|in canada|suppliers?|buyers?|wholesalers?)($|\s)/i.test(trimmed)) {
+    if (
+      /(^|\s)(best|top|near me|in ontario|in canada|suppliers?|buyers?|wholesalers?)($|\s)/i.test(
+        trimmed,
+      )
+    ) {
       return false;
     }
 
-    if (/\b(click here|learn more|read more|view details|open now)\b/i.test(trimmed)) {
+    if (
+      /\b(click here|learn more|read more|view details|open now)\b/i.test(
+        trimmed,
+      )
+    ) {
       return false;
     }
 
     return true;
   }
 
-  private hasContactSignal(payload: WebsiteLeadPayload, businessEmails: string[]): boolean {
+  private hasContactSignal(
+    payload: WebsiteLeadPayload,
+    businessEmails: string[],
+  ): boolean {
     return businessEmails.length > 0 || !!payload.contactUrl?.trim();
   }
 
@@ -155,10 +195,18 @@ export class ScrapeRunnerService {
       return false;
     }
 
-    const text = [payload.companyName, payload.initialSummary ?? '', payload.searchQuery ?? '']
+    const text = [
+      payload.companyName,
+      payload.initialSummary ?? '',
+      payload.searchQuery ?? '',
+    ]
       .join(' ')
       .toLowerCase();
-    if (/(search result|results for|directory of|list of|find .* near me)/i.test(text)) {
+    if (
+      /(search result|results for|directory of|list of|find .* near me)/i.test(
+        text,
+      )
+    ) {
       return false;
     }
 
@@ -167,7 +215,7 @@ export class ScrapeRunnerService {
 
   constructor(
     private readonly website: WebsiteAdapter,
-    private readonly maps: MapsAdapter,
+    private readonly googleSearch: GoogleSearchAdapter,
     private readonly directory: DirectoryAdapter,
     private readonly leads: LeadsService,
     private readonly tier2Agent: Tier2AgentService,
@@ -182,14 +230,17 @@ export class ScrapeRunnerService {
   }
 
   async execute(job: ScrapeJob): Promise<ScrapeExecutionResult> {
-    const [profile] = await this.profiles.find({ order: { updatedAt: 'DESC' }, take: 1 });
+    const [profile] = await this.profiles.find({
+      order: { updatedAt: 'DESC' },
+      take: 1,
+    });
     this.fitVerifier.beginRun(job.id);
 
     switch (job.sourceType) {
       case LeadSourceType.WEBSITE:
         return this.runWebsite(job.id, job.query, profile);
-      case LeadSourceType.GOOGLE_MAPS:
-        return this.runMaps(job.id, job.query, profile);
+      case LeadSourceType.GOOGLE_SEARCH:
+        return this.runGoogleSearch(job.id, job.query, profile);
       case LeadSourceType.DIRECTORY:
         return this.runDirectory(job.id, job.query, profile);
       default:
@@ -238,7 +289,8 @@ export class ScrapeRunnerService {
         seed: payload,
         sourceType: payload.sourceType,
         profile,
-        persistLead: (nextPayload) => this.persistLead(nextPayload, profile, scrapeJobId),
+        persistLead: (nextPayload) =>
+          this.persistLead(nextPayload, profile, scrapeJobId),
       });
 
       if (agentResult.persisted) {
@@ -252,7 +304,11 @@ export class ScrapeRunnerService {
     }
 
     if (directCandidates.length > 0) {
-      const tier1Results = await this.persistLeadsBatch(directCandidates, profile, scrapeJobId);
+      const tier1Results = await this.persistLeadsBatch(
+        directCandidates,
+        profile,
+        scrapeJobId,
+      );
       for (const result of tier1Results) {
         if (!result.persisted) continue;
         leadsFound++;
@@ -277,16 +333,25 @@ export class ScrapeRunnerService {
   ): Promise<Array<{ persisted: boolean; score: number; leadId?: string }>> {
     if (!payloads.length) return [];
 
-    const out: Array<{ persisted: boolean; score: number; leadId?: string }> = [];
+    const out: Array<{ persisted: boolean; score: number; leadId?: string }> =
+      [];
     for (const payload of payloads) {
       out.push(await this.persistLead(payload, profile, scrapeJobId));
     }
     return out;
   }
 
-  private async runMaps(scrapeJobId: string, query: string, profile: ProductProfile | null): Promise<ScrapeExecutionResult> {
-    const payloads = await this.maps.searchToLeads(query);
-    const results = await this.persistLeadsBatch(payloads, profile, scrapeJobId);
+  private async runGoogleSearch(
+    scrapeJobId: string,
+    query: string,
+    profile: ProductProfile | null,
+  ): Promise<ScrapeExecutionResult> {
+    const payloads = await this.googleSearch.searchToLeads(query);
+    const results = await this.persistLeadsBatch(
+      payloads,
+      profile,
+      scrapeJobId,
+    );
 
     let n = 0;
     let maxScore = 0;
@@ -320,7 +385,11 @@ export class ScrapeRunnerService {
         tier2SkipCount: 0,
       };
     }
-    const results = await this.persistLeadsBatch(payloads, profile, scrapeJobId);
+    const results = await this.persistLeadsBatch(
+      payloads,
+      profile,
+      scrapeJobId,
+    );
     let leadsFound = 0;
     let maxScore = 0;
     for (const result of results) {
@@ -359,7 +428,10 @@ export class ScrapeRunnerService {
       return { persisted: false, score: 0 };
     }
 
-    if (!this.matchesTargetRegion(p.location, profile) && !this.hasOntarioSearchSignal(p)) {
+    if (
+      !this.matchesTargetRegion(p.location, profile) &&
+      !this.hasOntarioSearchSignal(p)
+    ) {
       this.logger.debug(
         `Lead rejected by region gate: ${p.companyName} (${p.sourceUrl}) location=${p.location ?? 'unknown'} search=${p.searchQuery ?? 'none'}`,
       );
@@ -469,19 +541,28 @@ export class ScrapeRunnerService {
       /\bhobby\b/,
     ];
 
-    const foodSignals = /(restaurant|cafe|coffee|bakery|foodservice|food\s+delivery|catering|grocery|supermarket|meal\s+prep)/i;
-    const financeCryptoSignals = /(crypto|blockchain|web3|nft|token|defi|wallet|exchange|trading\s*platform|brokerage|hedge\s*fund|venture\s*capital|fintech|bank|banking|insurance|asset\s*management|investment\s*firm|payment\s*gateway|payments\s*processor)/i;
-    const brandOwnerSignals = /(official\s+site|our\s+collections?|our\s+brand|shop\s+now|direct\s+to\s+consumer|d2c|founded\s+in|brand\s+story)/i;
-    const storefrontSignals = /(add\s+to\s+cart|checkout|new arrivals|lookbook|size chart|shop now|buy now|wishlist|free shipping|returns? policy)/i;
+    const foodSignals =
+      /(restaurant|cafe|coffee|bakery|foodservice|food\s+delivery|catering|grocery|supermarket|meal\s+prep)/i;
+    const financeCryptoSignals =
+      /(crypto|blockchain|web3|nft|token|defi|wallet|exchange|trading\s*platform|brokerage|hedge\s*fund|venture\s*capital|fintech|bank|banking|insurance|asset\s*management|investment\s*firm|payment\s*gateway|payments\s*processor)/i;
+    const brandOwnerSignals =
+      /(official\s+site|our\s+collections?|our\s+brand|shop\s+now|direct\s+to\s+consumer|d2c|founded\s+in|brand\s+story)/i;
+    const storefrontSignals =
+      /(add\s+to\s+cart|checkout|new arrivals|lookbook|size chart|shop now|buy now|wishlist|free shipping|returns? policy)/i;
 
-    const hasWholesaleSignal = wholesaleSignals.some((rx) => rx.test(observableText));
-    const hasBuyerChannelSignal = buyerChannelSignals.some((rx) => rx.test(combinedText));
+    const hasWholesaleSignal = wholesaleSignals.some((rx) =>
+      rx.test(observableText),
+    );
+    const hasBuyerChannelSignal = buyerChannelSignals.some((rx) =>
+      rx.test(combinedText),
+    );
     const hasDisqualifier = disqualifiers.some((rx) => rx.test(observableText));
     const hasFoodSignal = foodSignals.test(observableText);
     const hasFinanceCryptoSignal = financeCryptoSignals.test(observableText);
-    const hasB2BSignal = /(\bb2b\b|\benterprise\b|\bbusiness\b|\bcompany\b|\borganizations?\b|\bsaas\b|\bsoftware\b)/i.test(
-      observableText,
-    );
+    const hasB2BSignal =
+      /(\bb2b\b|\benterprise\b|\bbusiness\b|\bcompany\b|\borganizations?\b|\bsaas\b|\bsoftware\b)/i.test(
+        observableText,
+      );
 
     const profileKeywords = (profile?.fitKeywords ?? [])
       .map((k) => k.trim().toLowerCase())
@@ -491,7 +572,9 @@ export class ScrapeRunnerService {
       .filter((i) => i.length >= 3);
 
     const hasKeywordFit = profileKeywords.some((k) => combinedText.includes(k));
-    const hasIndustryFit = profileIndustries.some((i) => combinedText.includes(i));
+    const hasIndustryFit = profileIndustries.some((i) =>
+      combinedText.includes(i),
+    );
 
     const looksLikeBrandOwner = brandOwnerSignals.test(observableText);
     const looksLikeStorefront = storefrontSignals.test(observableText);
@@ -500,10 +583,14 @@ export class ScrapeRunnerService {
         email,
       ),
     );
-    const hasResellerChannelSignal = /(distributor|reseller|wholesale|procurement|purchasing|private\s*label|dealer|stockist|retail\s+partners?)/i.test(
-      observableText,
-    );
-    const buyerIntentMet = hasBuyerChannelSignal || hasRoleBasedSalesEmail || hasResellerChannelSignal;
+    const hasResellerChannelSignal =
+      /(distributor|reseller|wholesale|procurement|purchasing|private\s*label|dealer|stockist|retail\s+partners?)/i.test(
+        observableText,
+      );
+    const buyerIntentMet =
+      hasBuyerChannelSignal ||
+      hasRoleBasedSalesEmail ||
+      hasResellerChannelSignal;
 
     if (hasDisqualifier) {
       return { accepted: false, reason: 'consumer_or_nonbusiness_signal' };
@@ -514,7 +601,10 @@ export class ScrapeRunnerService {
     }
 
     if (this.isPhysicalWholesaleTarget(profile) && hasFinanceCryptoSignal) {
-      return { accepted: false, reason: 'blacklisted_finance_crypto_for_physical_wholesale' };
+      return {
+        accepted: false,
+        reason: 'blacklisted_finance_crypto_for_physical_wholesale',
+      };
     }
 
     if (looksLikeBrandOwner && !buyerIntentMet) {
@@ -522,14 +612,20 @@ export class ScrapeRunnerService {
     }
 
     if (looksLikeStorefront && !buyerIntentMet) {
-      return { accepted: false, reason: 'seller_only_no_channel_buying_signal' };
+      return {
+        accepted: false,
+        reason: 'seller_only_no_channel_buying_signal',
+      };
     }
 
     if (!buyerIntentMet) {
       return { accepted: false, reason: 'missing_buyer_channel_signal' };
     }
 
-    if (!hasWholesaleSignal && !(hasB2BSignal && (hasKeywordFit || hasIndustryFit))) {
+    if (
+      !hasWholesaleSignal &&
+      !(hasB2BSignal && (hasKeywordFit || hasIndustryFit))
+    ) {
       return { accepted: false, reason: 'missing_wholesale_or_b2b_fit_signal' };
     }
 

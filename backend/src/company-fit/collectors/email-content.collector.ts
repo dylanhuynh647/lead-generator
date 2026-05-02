@@ -6,7 +6,10 @@ import {
   semanticAlternates,
   textIncludesTerm,
 } from '../company-fit.util';
-import { CollectorContext, SignalCollector } from './signal-collector.interface';
+import {
+  CollectorContext,
+  SignalCollector,
+} from './signal-collector.interface';
 
 @Injectable()
 export class EmailContentCollector implements SignalCollector {
@@ -28,7 +31,9 @@ export class EmailContentCollector implements SignalCollector {
     const headcountSignals: CollectorResult['headcountSignals'] = [];
 
     for (const row of context.records) {
-      const sender = this.senderFromRecord(row.sender as Record<string, unknown>);
+      const sender = this.senderFromRecord(
+        row.sender as Record<string, unknown>,
+      );
       if (sender.display_name) {
         companyNameHints.add(sender.display_name);
       }
@@ -36,7 +41,9 @@ export class EmailContentCollector implements SignalCollector {
       const text = `${row.subject ?? ''}\n${row.bodyText ?? ''}\n${row.bodyMarkdown ?? ''}`;
       const normalizedText = text.toLowerCase();
 
-      const allIntentLabels = Array.isArray(row.intentLabels) ? row.intentLabels : [];
+      const allIntentLabels = Array.isArray(row.intentLabels)
+        ? row.intentLabels
+        : [];
       for (const label of allIntentLabels) {
         intentSignals.add(label);
       }
@@ -54,7 +61,9 @@ export class EmailContentCollector implements SignalCollector {
           evidenceSnippets.push({
             snippet: this.snippetFor(text, alt),
             source: this.provider,
-            timestamp: row.timestampReceived ? row.timestampReceived.toISOString() : undefined,
+            timestamp: row.timestampReceived
+              ? row.timestampReceived.toISOString()
+              : undefined,
           });
           break;
         }
@@ -89,7 +98,9 @@ export class EmailContentCollector implements SignalCollector {
           estimate: headcount,
           source: this.provider,
           confidence: 0.66,
-          observedAt: row.timestampReceived ? row.timestampReceived.toISOString() : context.now.toISOString(),
+          observedAt: row.timestampReceived
+            ? row.timestampReceived.toISOString()
+            : context.now.toISOString(),
         });
       }
 
@@ -102,7 +113,11 @@ export class EmailContentCollector implements SignalCollector {
         });
       }
 
-      if (/\b(agency|reseller|managed service provider|msp|systems integrator|platform company)\b/i.test(text)) {
+      if (
+        /\b(agency|reseller|managed service provider|msp|systems integrator|platform company)\b/i.test(
+          text,
+        )
+      ) {
         wholesaleSignals.push({
           signal: 'business_model',
           source: this.provider,
@@ -110,7 +125,9 @@ export class EmailContentCollector implements SignalCollector {
           snippet: this.snippetFor(text, 'agency'),
         });
       }
-      if (/\b(partner program|white[-\s]?label|reseller program)\b/i.test(text)) {
+      if (
+        /\b(partner program|white[-\s]?label|reseller program)\b/i.test(text)
+      ) {
         wholesaleSignals.push({
           signal: 'partner_page',
           source: this.provider,
@@ -118,7 +135,11 @@ export class EmailContentCollector implements SignalCollector {
           snippet: this.snippetFor(text, 'partner'),
         });
       }
-      if (/\b(we serve clients|for our clients|client delivery|customer implementation)\b/i.test(text)) {
+      if (
+        /\b(we serve clients|for our clients|client delivery|customer implementation)\b/i.test(
+          text,
+        )
+      ) {
         wholesaleSignals.push({
           signal: 'client_facing_language',
           source: this.provider,
@@ -126,7 +147,11 @@ export class EmailContentCollector implements SignalCollector {
           snippet: this.snippetFor(text, 'client'),
         });
       }
-      if (/\b(vendor management|procurement|manage tools for clients|license management|seat management)\b/i.test(text)) {
+      if (
+        /\b(vendor management|procurement|manage tools for clients|license management|seat management)\b/i.test(
+          text,
+        )
+      ) {
         wholesaleSignals.push({
           signal: 'seat_volume_indicators',
           source: this.provider,
@@ -141,9 +166,16 @@ export class EmailContentCollector implements SignalCollector {
           stage: funding,
           source: this.provider,
           confidence: 0.64,
-          observedAt: row.timestampReceived ? row.timestampReceived.toISOString() : context.now.toISOString(),
+          observedAt: row.timestampReceived
+            ? row.timestampReceived.toISOString()
+            : context.now.toISOString(),
         });
-        if (funding === 'Series A' || funding === 'Series B' || funding === 'Series C+' || funding === 'Public') {
+        if (
+          funding === 'Series A' ||
+          funding === 'Series B' ||
+          funding === 'Series C+' ||
+          funding === 'Public'
+        ) {
           wholesaleSignals.push({
             signal: 'funding_stage',
             source: this.provider,
@@ -155,13 +187,17 @@ export class EmailContentCollector implements SignalCollector {
 
       const key = sender.canonical_id || sender.address;
       const existing = contacts.get(key);
-      const thisIntent = Array.from(new Set([...(existing?.intentSignals ?? []), ...allIntentLabels]));
+      const thisIntent = Array.from(
+        new Set([...(existing?.intentSignals ?? []), ...allIntentLabels]),
+      );
       contacts.set(key, {
         address: sender.address,
         canonicalId: sender.canonical_id,
         displayName: sender.display_name,
         seniority: inferSeniority(sender.display_name, text),
-        timestampReceived: row.timestampReceived ? row.timestampReceived.toISOString() : null,
+        timestampReceived: row.timestampReceived
+          ? row.timestampReceived.toISOString()
+          : null,
         intentSignals: thisIntent,
       });
     }
@@ -191,8 +227,11 @@ export class EmailContentCollector implements SignalCollector {
     display_name: string | null;
   } {
     const address = String(sender.address ?? '').toLowerCase();
-    const canonicalId = String(sender.canonical_id ?? sender.canonicalId ?? address);
-    const displayName = sender.display_name == null ? null : String(sender.display_name);
+    const canonicalId = String(
+      sender.canonical_id ?? sender.canonicalId ?? address,
+    );
+    const displayName =
+      sender.display_name == null ? null : String(sender.display_name);
     return { address, canonical_id: canonicalId, display_name: displayName };
   }
 

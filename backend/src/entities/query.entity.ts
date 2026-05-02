@@ -31,7 +31,11 @@ export class Query {
   @Column({ default: true })
   enabled: boolean;
 
-  @Column({ type: 'enum', enum: QuerySourceOrigin, default: QuerySourceOrigin.AI_GENERATED })
+  @Column({
+    type: 'enum',
+    enum: QuerySourceOrigin,
+    default: QuerySourceOrigin.AI_GENERATED,
+  })
   source: QuerySourceOrigin;
 
   @Column({ type: 'uuid', nullable: true })

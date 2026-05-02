@@ -35,21 +35,61 @@ export class ProspectFitVerifierService {
   private readonly cacheTtlMs: number;
   private readonly limiter: SlidingWindowRateLimiter;
 
-  private readonly cache = new Map<string, { value: ProspectFitVerificationResult; expiresAt: number }>();
-  private readonly inFlight = new Map<string, Promise<ProspectFitVerificationResult>>();
-  private readonly runUsage = new Map<string, { used: number; updatedAt: number }>();
+  private readonly cache = new Map<
+    string,
+    { value: ProspectFitVerificationResult; expiresAt: number }
+  >();
+  private readonly inFlight = new Map<
+    string,
+    Promise<ProspectFitVerificationResult>
+  >();
+  private readonly runUsage = new Map<
+    string,
+    { used: number; updatedAt: number }
+  >();
 
   constructor(
     private readonly ai: AiService,
     private readonly config: ConfigService,
   ) {
-    this.enabled = String(this.config.get('SCRAPER_AI_FIT_VERIFY_ENABLED') ?? 'true') !== 'false';
-    this.scoreThreshold = clampInt(this.config.get('SCRAPER_AI_FIT_VERIFY_MIN_SCORE'), 45, 1, 100);
-    this.maxChecksPerJob = clampInt(this.config.get('SCRAPER_AI_FIT_VERIFY_MAX_PER_JOB'), 20, 1, 200);
-    this.cacheTtlMs = clampInt(this.config.get('SCRAPER_AI_FIT_VERIFY_CACHE_TTL_MS'), 6 * 60 * 60 * 1000, 0, 86_400_000);
-    const maxPerMinute = clampInt(this.config.get('SCRAPER_AI_FIT_VERIFY_RATE_PER_MIN'), 15, 1, 600);
-    const minIntervalMs = clampInt(this.config.get('SCRAPER_AI_FIT_VERIFY_MIN_INTERVAL_MS'), 2_000, 0, 60_000);
-    this.limiter = new SlidingWindowRateLimiter(maxPerMinute, 60_000, minIntervalMs);
+    this.enabled =
+      String(this.config.get('SCRAPER_AI_FIT_VERIFY_ENABLED') ?? 'true') !==
+      'false';
+    this.scoreThreshold = clampInt(
+      this.config.get('SCRAPER_AI_FIT_VERIFY_MIN_SCORE'),
+      45,
+      1,
+      100,
+    );
+    this.maxChecksPerJob = clampInt(
+      this.config.get('SCRAPER_AI_FIT_VERIFY_MAX_PER_JOB'),
+      20,
+      1,
+      200,
+    );
+    this.cacheTtlMs = clampInt(
+      this.config.get('SCRAPER_AI_FIT_VERIFY_CACHE_TTL_MS'),
+      6 * 60 * 60 * 1000,
+      0,
+      86_400_000,
+    );
+    const maxPerMinute = clampInt(
+      this.config.get('SCRAPER_AI_FIT_VERIFY_RATE_PER_MIN'),
+      15,
+      1,
+      600,
+    );
+    const minIntervalMs = clampInt(
+      this.config.get('SCRAPER_AI_FIT_VERIFY_MIN_INTERVAL_MS'),
+      2_000,
+      0,
+      60_000,
+    );
+    this.limiter = new SlidingWindowRateLimiter(
+      maxPerMinute,
+      60_000,
+      minIntervalMs,
+    );
   }
 
   beginRun(scrapeJobId: string): void {
@@ -57,10 +97,15 @@ export class ProspectFitVerifierService {
     this.runUsage.set(scrapeJobId, { used: 0, updatedAt: Date.now() });
   }
 
-  async verify(input: ProspectFitVerificationInput): Promise<ProspectFitVerificationResult> {
+  async verify(
+    input: ProspectFitVerificationInput,
+  ): Promise<ProspectFitVerificationResult> {
     this.pruneCache();
 
-    const fallback = this.buildHeuristicResult(input, this.enabled ? 'heuristic_only' : 'ai_verification_disabled');
+    const fallback = this.buildHeuristicResult(
+      input,
+      this.enabled ? 'heuristic_only' : 'ai_verification_disabled',
+    );
     if (!this.enabled) {
       return fallback;
     }
@@ -95,7 +140,9 @@ export class ProspectFitVerifierService {
     const work = this.runAiVerification(input, context, key, fallback)
       .catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`AI fit verification failed for ${input.payload.companyName}: ${message}`);
+        this.logger.warn(
+          `AI fit verification failed for ${input.payload.companyName}: ${message}`,
+        );
         return this.withReason(fallback, 'ai_verification_error');
       })
       .finally(() => {
@@ -135,8 +182,14 @@ export class ProspectFitVerifierService {
           .filter(Boolean),
       ),
     );
-    const enrichmentUnavailableSignals = ['enrichment_error', 'ai_not_configured', 'enrichment_row_missing'];
-    const enrichmentUnavailable = poorFitSignals.some((signal) => enrichmentUnavailableSignals.includes(signal));
+    const enrichmentUnavailableSignals = [
+      'enrichment_error',
+      'ai_not_configured',
+      'enrichment_row_missing',
+    ];
+    const enrichmentUnavailable = poorFitSignals.some((signal) =>
+      enrichmentUnavailableSignals.includes(signal),
+    );
     if (enrichmentUnavailable) {
       const degraded = this.withReason(fallback, 'ai_enrichment_unavailable');
       if (this.cacheTtlMs > 0) {
@@ -148,7 +201,12 @@ export class ProspectFitVerifierService {
       return degraded;
     }
     const hardSignal = poorFitSignals.some((signal) =>
-      ['channel_mismatch', 'category_unknown', 'operational_gap', 'strategic_limited'].includes(signal),
+      [
+        'channel_mismatch',
+        'category_unknown',
+        'operational_gap',
+        'strategic_limited',
+      ].includes(signal),
     );
     const accepted = score >= this.scoreThreshold && !hardSignal;
 
@@ -177,7 +235,11 @@ export class ProspectFitVerifierService {
     input: ProspectFitVerificationInput,
     reason: string,
   ): ProspectFitVerificationResult {
-    const score = this.heuristicScore(input.payload, input.profile, input.heuristicAccepted);
+    const score = this.heuristicScore(
+      input.payload,
+      input.profile,
+      input.heuristicAccepted,
+    );
     const summaryPrefix = input.heuristicAccepted
       ? 'Heuristic fit gate passed.'
       : 'Heuristic fit gate flagged weak alignment.';
@@ -223,19 +285,30 @@ export class ProspectFitVerifierService {
       .filter((entry) => entry.length >= 3);
 
     const keywordHits = keywords.filter((entry) => text.includes(entry)).length;
-    const industryHits = industries.filter((entry) => text.includes(entry)).length;
+    const industryHits = industries.filter((entry) =>
+      text.includes(entry),
+    ).length;
 
     const productTerms = this.extractProductTerms(profile);
-    const offeringHits = productTerms.filter((entry) => text.includes(entry)).length;
+    const offeringHits = productTerms.filter((entry) =>
+      text.includes(entry),
+    ).length;
 
-    const hasKnownForOrSellSignal = /(known for|speciali[sz]es in|we sell|our products|catalog|collections?|products?|services?)/i.test(text);
-    const hasBuyerChannelSignal = /(distributor|reseller|dealer|stockist|wholesale account|private\s*label|procurement|purchasing|retail partners?|vendor application|channel partners?)/i.test(
-      text,
-    );
-    const sellerOnlyStorefrontSignal = /(add\s+to\s+cart|checkout|shop now|new arrivals|lookbook|size chart|wishlist|free shipping|returns? policy)/i.test(
-      text,
-    );
-    const hasContactPage = !!payload.contactUrl || /(contact|about|team|reach us|get in touch)/i.test(text);
+    const hasKnownForOrSellSignal =
+      /(known for|speciali[sz]es in|we sell|our products|catalog|collections?|products?|services?)/i.test(
+        text,
+      );
+    const hasBuyerChannelSignal =
+      /(distributor|reseller|dealer|stockist|wholesale account|private\s*label|procurement|purchasing|retail partners?|vendor application|channel partners?)/i.test(
+        text,
+      );
+    const sellerOnlyStorefrontSignal =
+      /(add\s+to\s+cart|checkout|shop now|new arrivals|lookbook|size chart|wishlist|free shipping|returns? policy)/i.test(
+        text,
+      );
+    const hasContactPage =
+      !!payload.contactUrl ||
+      /(contact|about|team|reach us|get in touch)/i.test(text);
     const salesEmailCount = (payload.emails ?? []).filter((email) =>
       /^(sales|partnerships?|bizdev|business|bd|wholesale|distribution|procurement|purchasing|orders?|commercial|hello|info)@/i.test(
         email,
@@ -243,10 +316,18 @@ export class ProspectFitVerifierService {
     ).length;
     const contactabilityScore =
       (hasContactPage ? 8 : -4) +
-      (salesEmailCount > 0 ? Math.min(8, salesEmailCount * 3) : (payload.emails?.length ?? 0) > 0 ? 3 : -6);
+      (salesEmailCount > 0
+        ? Math.min(8, salesEmailCount * 3)
+        : (payload.emails?.length ?? 0) > 0
+          ? 3
+          : -6);
 
     const pricingAlignment = this.pricingAlignmentScore(text, profile);
-    const sizeAlignment = this.companySizeAlignmentScore(payload, text, profile);
+    const sizeAlignment = this.companySizeAlignmentScore(
+      payload,
+      text,
+      profile,
+    );
 
     let score = 28;
     if (payload.domain) score += 8;
@@ -267,7 +348,11 @@ export class ProspectFitVerifierService {
 
   private extractProductTerms(profile: ProductProfile | null): string[] {
     if (!profile) return [];
-    const raw = [profile.productName, profile.productCategory ?? '', profile.description ?? '']
+    const raw = [
+      profile.productName,
+      profile.productCategory ?? '',
+      profile.description ?? '',
+    ]
       .join(' ')
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
@@ -305,15 +390,30 @@ export class ProspectFitVerifierService {
     return out;
   }
 
-  private pricingAlignmentScore(text: string, profile: ProductProfile | null): number {
-    const premiumSignals = /(premium|luxury|high[-\s]?end|designer|exclusive|top[-\s]?tier|enterprise)/i.test(text);
-    const valueSignals = /(budget|value|discount|affordable|low[-\s]?cost|wholesale|mass[-\s]?market)/i.test(text);
+  private pricingAlignmentScore(
+    text: string,
+    profile: ProductProfile | null,
+  ): number {
+    const premiumSignals =
+      /(premium|luxury|high[-\s]?end|designer|exclusive|top[-\s]?tier|enterprise)/i.test(
+        text,
+      );
+    const valueSignals =
+      /(budget|value|discount|affordable|low[-\s]?cost|wholesale|mass[-\s]?market)/i.test(
+        text,
+      );
 
-    const profileText = [profile?.productName ?? '', profile?.productCategory ?? '', profile?.description ?? '']
+    const profileText = [
+      profile?.productName ?? '',
+      profile?.productCategory ?? '',
+      profile?.description ?? '',
+    ]
       .join(' ')
       .toLowerCase();
-    const profilePremium = /(premium|luxury|high[-\s]?end|exclusive|enterprise)/i.test(profileText);
-    const profileValue = /(value|discount|budget|mass[-\s]?market|affordable)/i.test(profileText);
+    const profilePremium =
+      /(premium|luxury|high[-\s]?end|exclusive|enterprise)/i.test(profileText);
+    const profileValue =
+      /(value|discount|budget|mass[-\s]?market|affordable)/i.test(profileText);
 
     if (profilePremium && premiumSignals) return 8;
     if (profilePremium && valueSignals) return -7;
@@ -330,19 +430,34 @@ export class ProspectFitVerifierService {
   ): number {
     if (!profile?.targetCompanySize) return 0;
 
-    const employeeCount = Number.isFinite(payload.employeeCount) ? Number(payload.employeeCount) : null;
+    const employeeCount = Number.isFinite(payload.employeeCount)
+      ? Number(payload.employeeCount)
+      : null;
     let inferredSize: TargetCompanySize | null = null;
 
     if (employeeCount != null) {
       if (employeeCount <= 200) inferredSize = TargetCompanySize.SMB;
-      else if (employeeCount <= 2000) inferredSize = TargetCompanySize.MID_MARKET;
+      else if (employeeCount <= 2000)
+        inferredSize = TargetCompanySize.MID_MARKET;
       else inferredSize = TargetCompanySize.ENTERPRISE;
     } else {
-      if (/(small business|local business|boutique|owner[-\s]?operated|family[-\s]?owned|startup)/i.test(text)) {
+      if (
+        /(small business|local business|boutique|owner[-\s]?operated|family[-\s]?owned|startup)/i.test(
+          text,
+        )
+      ) {
         inferredSize = TargetCompanySize.SMB;
-      } else if (/(mid[-\s]?market|regional chain|multi[-\s]?location|growth stage)/i.test(text)) {
+      } else if (
+        /(mid[-\s]?market|regional chain|multi[-\s]?location|growth stage)/i.test(
+          text,
+        )
+      ) {
         inferredSize = TargetCompanySize.MID_MARKET;
-      } else if (/(enterprise|fortune\s*500|global|multinational|public company|conglomerate)/i.test(text)) {
+      } else if (
+        /(enterprise|fortune\s*500|global|multinational|public company|conglomerate)/i.test(
+          text,
+        )
+      ) {
         inferredSize = TargetCompanySize.ENTERPRISE;
       }
     }
@@ -352,9 +467,12 @@ export class ProspectFitVerifierService {
 
     const isNearMatch =
       (profile.targetCompanySize === TargetCompanySize.MID_MARKET &&
-        (inferredSize === TargetCompanySize.SMB || inferredSize === TargetCompanySize.ENTERPRISE)) ||
-      (profile.targetCompanySize === TargetCompanySize.SMB && inferredSize === TargetCompanySize.MID_MARKET) ||
-      (profile.targetCompanySize === TargetCompanySize.ENTERPRISE && inferredSize === TargetCompanySize.MID_MARKET);
+        (inferredSize === TargetCompanySize.SMB ||
+          inferredSize === TargetCompanySize.ENTERPRISE)) ||
+      (profile.targetCompanySize === TargetCompanySize.SMB &&
+        inferredSize === TargetCompanySize.MID_MARKET) ||
+      (profile.targetCompanySize === TargetCompanySize.ENTERPRISE &&
+        inferredSize === TargetCompanySize.MID_MARKET);
 
     return isNearMatch ? -4 : -10;
   }
@@ -366,7 +484,9 @@ export class ProspectFitVerifierService {
       payload.searchQuery ?? '',
       payload.employeeCount ? `employees:${payload.employeeCount}` : '',
       payload.contactUrl ? `contact:${payload.contactUrl}` : '',
-      (payload.emails ?? []).length ? `emails:${(payload.emails ?? []).slice(0, 6).join(',')}` : '',
+      (payload.emails ?? []).length
+        ? `emails:${(payload.emails ?? []).slice(0, 6).join(',')}`
+        : '',
       payload.sourceUrl,
     ]
       .map((part) => part.trim())
@@ -374,21 +494,30 @@ export class ProspectFitVerifierService {
     return parts.join(' | ').slice(0, 900);
   }
 
-  private cacheKey(profile: ProductProfile, payload: WebsiteLeadPayload, context: string): string {
+  private cacheKey(
+    profile: ProductProfile,
+    payload: WebsiteLeadPayload,
+    context: string,
+  ): string {
     return createHash('sha1')
-      .update([
-        profile.id,
-        profile.updatedAt.toISOString(),
-        payload.domain ?? '',
-        payload.companyName.toLowerCase(),
-        payload.location ?? '',
-        context,
-      ].join('||'))
+      .update(
+        [
+          profile.id,
+          profile.updatedAt.toISOString(),
+          payload.domain ?? '',
+          payload.companyName.toLowerCase(),
+          payload.location ?? '',
+          context,
+        ].join('||'),
+      )
       .digest('hex');
   }
 
   private consumeBudget(scrapeJobId: string): boolean {
-    const current = this.runUsage.get(scrapeJobId) ?? { used: 0, updatedAt: Date.now() };
+    const current = this.runUsage.get(scrapeJobId) ?? {
+      used: 0,
+      updatedAt: Date.now(),
+    };
     if (current.used >= this.maxChecksPerJob) {
       return false;
     }

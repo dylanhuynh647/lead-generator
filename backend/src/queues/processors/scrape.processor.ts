@@ -34,7 +34,10 @@ export class ScrapeProcessor extends WorkerHost {
     super();
   }
 
-  private buildRefinedQueries(baseQuery: string, profile: ProductProfile | null): string[] {
+  private buildRefinedQueries(
+    baseQuery: string,
+    profile: ProductProfile | null,
+  ): string[] {
     const root = baseQuery.trim();
     if (!root) return [];
 
@@ -59,7 +62,9 @@ export class ScrapeProcessor extends WorkerHost {
       if (industry) hints.push(`${industry} procurement teams ${root}`);
     }
 
-    const deduped = Array.from(new Set(hints.map((q) => q.trim()).filter(Boolean)));
+    const deduped = Array.from(
+      new Set(hints.map((q) => q.trim()).filter(Boolean)),
+    );
     return deduped.slice(0, 2);
   }
 
@@ -73,12 +78,18 @@ export class ScrapeProcessor extends WorkerHost {
     return !!existing;
   }
 
-  private async queueRefinementIfNeeded(row: ScrapeJob, maxScore: number): Promise<void> {
+  private async queueRefinementIfNeeded(
+    row: ScrapeJob,
+    maxScore: number,
+  ): Promise<void> {
     if (row.sourceType === 'website') return;
     if (maxScore >= this.refinementThreshold) return;
     if (await this.hasHighScoreLead()) return;
 
-    const [profile] = await this.profiles.find({ order: { updatedAt: 'DESC' }, take: 1 });
+    const [profile] = await this.profiles.find({
+      order: { updatedAt: 'DESC' },
+      take: 1,
+    });
     const candidates = this.buildRefinedQueries(row.query, profile);
     if (!candidates.length) return;
 
@@ -89,7 +100,10 @@ export class ScrapeProcessor extends WorkerHost {
     });
 
     const completedOrRunning = existingJobs.filter(
-      (j) => j.status === ScrapeJobStatus.QUEUED || j.status === ScrapeJobStatus.RUNNING || j.status === ScrapeJobStatus.COMPLETED,
+      (j) =>
+        j.status === ScrapeJobStatus.QUEUED ||
+        j.status === ScrapeJobStatus.RUNNING ||
+        j.status === ScrapeJobStatus.COMPLETED,
     );
     if (completedOrRunning.length >= this.maxRefinementJobsPerSource) {
       this.logger.warn(
@@ -98,7 +112,9 @@ export class ScrapeProcessor extends WorkerHost {
       return;
     }
 
-    const existingQueries = new Set(existingJobs.map((j) => j.query.trim().toLowerCase()));
+    const existingQueries = new Set(
+      existingJobs.map((j) => j.query.trim().toLowerCase()),
+    );
 
     for (const query of candidates) {
       const normalized = query.toLowerCase();
@@ -114,8 +130,14 @@ export class ScrapeProcessor extends WorkerHost {
         tier2SkipCount: 0,
       });
       const saved = await this.scrapeJobs.save(next);
-      await this.scrapeQueue.add('run-scrape', { scrapeJobId: saved.id }, { jobId: `scrape-${saved.id}` });
-      this.logger.log(`Queued refinement scrape job ${saved.id} for query: ${query}`);
+      await this.scrapeQueue.add(
+        'run-scrape',
+        { scrapeJobId: saved.id },
+        { jobId: `scrape-${saved.id}` },
+      );
+      this.logger.log(
+        `Queued refinement scrape job ${saved.id} for query: ${query}`,
+      );
     }
   }
 

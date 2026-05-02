@@ -20,7 +20,8 @@ async function bootstrap() {
   app.useLogger(app.get(Logger));
   const config = app.get(ConfigService);
   const port = Number(config.get('BACKEND_PORT') ?? 4000);
-  const frontendOrigin = config.get<string>('FRONTEND_ORIGIN') ?? 'http://localhost:3000';
+  const frontendOrigin =
+    config.get<string>('FRONTEND_ORIGIN') ?? 'http://localhost:3000';
 
   app.use(helmet());
   app.enableCors({ origin: frontendOrigin, credentials: true });
@@ -39,7 +40,11 @@ async function bootstrap() {
   const enrichQueue = app.get<Queue>(getQueueToken(QUEUE_ENRICH));
   const companyFitQueue = app.get<Queue>(getQueueToken(QUEUE_COMPANY_FIT));
   createBullBoard({
-    queues: [new BullMQAdapter(scrapeQueue), new BullMQAdapter(enrichQueue), new BullMQAdapter(companyFitQueue)],
+    queues: [
+      new BullMQAdapter(scrapeQueue),
+      new BullMQAdapter(enrichQueue),
+      new BullMQAdapter(companyFitQueue),
+    ],
     serverAdapter,
   });
   const queueUser = config.get<string>('QUEUE_ADMIN_USER');
@@ -51,24 +56,27 @@ async function bootstrap() {
     const right = Buffer.from(b);
     return left.length === right.length && timingSafeEqual(left, right);
   };
-  expressApp.use('/admin/queues', (req: Request, res: Response, next: NextFunction) => {
-    if (!queueUser || !queuePass) {
-      res.status(404).end();
-      return;
-    }
+  expressApp.use(
+    '/admin/queues',
+    (req: Request, res: Response, next: NextFunction) => {
+      if (!queueUser || !queuePass) {
+        res.status(404).end();
+        return;
+      }
 
-    const credentials = auth(req);
-    if (
-      !credentials ||
-      !constantTimeEquals(credentials.name, queueUser) ||
-      !constantTimeEquals(credentials.pass, queuePass)
-    ) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Bull Board"');
-      res.status(401).end('Auth required');
-      return;
-    }
-    next();
-  });
+      const credentials = auth(req);
+      if (
+        !credentials ||
+        !constantTimeEquals(credentials.name, queueUser) ||
+        !constantTimeEquals(credentials.pass, queuePass)
+      ) {
+        res.setHeader('WWW-Authenticate', 'Basic realm="Bull Board"');
+        res.status(401).end('Auth required');
+        return;
+      }
+      next();
+    },
+  );
   expressApp.use('/admin/queues', boardRouter);
 
   await app.listen(port, '0.0.0.0');

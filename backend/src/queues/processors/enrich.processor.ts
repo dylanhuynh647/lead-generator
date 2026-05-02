@@ -30,8 +30,13 @@ export class EnrichProcessor extends WorkerHost {
     return ageMs >= 0 && ageMs < ENRICH_REUSE_WINDOW_HOURS * 60 * 60 * 1000;
   }
 
-  private matchesTargetRegion(location: string | null, profile: ProductProfile | null): boolean {
-    const regions = (profile?.targetRegions ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
+  private matchesTargetRegion(
+    location: string | null,
+    profile: ProductProfile | null,
+  ): boolean {
+    const regions = (profile?.targetRegions ?? [])
+      .map((r) => r.trim().toLowerCase())
+      .filter(Boolean);
     if (!regions.length) return true;
     const loc = (location ?? '').trim().toLowerCase();
     if (!loc) return false;
@@ -39,7 +44,8 @@ export class EnrichProcessor extends WorkerHost {
     return regions.some((region) => {
       if (loc.includes(region)) return true;
       if (region.includes('ontario')) {
-        const europeanSignals = /(belgium|brussels|france|germany|italy|spain|netherlands|amsterdam|paris|berlin|madrid|rome|europe|eu\b|uk\b|united kingdom|england)/i;
+        const europeanSignals =
+          /(belgium|brussels|france|germany|italy|spain|netherlands|amsterdam|paris|berlin|madrid|rome|europe|eu\b|uk\b|united kingdom|england)/i;
         if (europeanSignals.test(loc)) return false;
 
         const ontarioSignals =
@@ -47,7 +53,10 @@ export class EnrichProcessor extends WorkerHost {
         const canadaSignal = /\bcanada\b/i;
 
         if (ontarioSignals.test(loc)) return true;
-        return canadaSignal.test(loc) && /(toronto|ottawa|hamilton|ontario)/i.test(loc);
+        return (
+          canadaSignal.test(loc) &&
+          /(toronto|ottawa|hamilton|ontario)/i.test(loc)
+        );
       }
       return false;
     });
@@ -64,7 +73,12 @@ export class EnrichProcessor extends WorkerHost {
   }
 
   async process(job: Job<EnrichLeadPayload, unknown, string>): Promise<void> {
-    const ids = Array.from(new Set([...(job.data.leadId ? [job.data.leadId] : []), ...(job.data.leadIds ?? [])]));
+    const ids = Array.from(
+      new Set([
+        ...(job.data.leadId ? [job.data.leadId] : []),
+        ...(job.data.leadIds ?? []),
+      ]),
+    );
     if (!ids.length) {
       this.logger.warn(`Enrich job ${job.id} missing lead ids`);
       return;
@@ -81,7 +95,9 @@ export class EnrichProcessor extends WorkerHost {
       take: 1,
     });
 
-    const leadsToEnrich = job.data.force ? leads : leads.filter((lead) => !this.isRecentlyEnriched(lead));
+    const leadsToEnrich = job.data.force
+      ? leads
+      : leads.filter((lead) => !this.isRecentlyEnriched(lead));
     if (!leadsToEnrich.length) {
       this.logger.log(
         `Skipped enrichment job ${job.id}: all ${leads.length} leads were enriched within ${ENRICH_REUSE_WINDOW_HOURS}h`,

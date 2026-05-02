@@ -1,4 +1,9 @@
-export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+export function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(parsed)));
@@ -59,7 +64,10 @@ export class SlidingWindowRateLimiter {
   }
 
   private prune(now: number): void {
-    while (this.timestamps.length > 0 && now - this.timestamps[0] >= this.windowMs) {
+    while (
+      this.timestamps.length > 0 &&
+      now - this.timestamps[0] >= this.windowMs
+    ) {
       this.timestamps.shift();
     }
   }

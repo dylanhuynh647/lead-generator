@@ -23,9 +23,15 @@ export class ScrapeJobsService {
   ) {}
 
   async create(dto: CreateScrapeJobDto): Promise<ScrapeJob> {
-    if (dto.sourceType === LeadSourceType.GOOGLE_MAPS) {
-      const searchEnabled = String(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true') !== 'false';
-      const legacyMapsToggle = String(this.config.get('SCRAPER_ALLOW_GOOGLE_MAPS_AUTOMATION') ?? 'true') !== 'false';
+    if (dto.sourceType === LeadSourceType.GOOGLE_SEARCH) {
+      const searchEnabled =
+        String(
+          this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true',
+        ) !== 'false';
+      const legacyMapsToggle =
+        String(
+          this.config.get('SCRAPER_ALLOW_GOOGLE_MAPS_AUTOMATION') ?? 'true',
+        ) !== 'false';
       const apifyToken = (this.config.get<string>('APIFY_TOKEN') ?? '').trim();
       if (!searchEnabled || !legacyMapsToggle) {
         throw new BadRequestException(
@@ -51,7 +57,11 @@ export class ScrapeJobsService {
       tier2SkipCount: 0,
     });
     const saved = await this.repo.save(row);
-    await this.scrapeQueue.add('run-scrape', { scrapeJobId: saved.id }, { jobId: `scrape-${saved.id}` });
+    await this.scrapeQueue.add(
+      'run-scrape',
+      { scrapeJobId: saved.id },
+      { jobId: `scrape-${saved.id}` },
+    );
     return saved;
   }
 

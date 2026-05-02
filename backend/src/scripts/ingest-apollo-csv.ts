@@ -22,9 +22,12 @@ class ApolloCsvIngestModule {}
 
 async function main(): Promise<void> {
   const logger = new Logger('ApolloCsvIngestScript');
-  const app = await NestFactory.createApplicationContext(ApolloCsvIngestModule, {
-    logger: ['error', 'warn', 'log'],
-  });
+  const app = await NestFactory.createApplicationContext(
+    ApolloCsvIngestModule,
+    {
+      logger: ['error', 'warn', 'log'],
+    },
+  );
 
   try {
     const service = app.get(ApolloCsvLookupService);

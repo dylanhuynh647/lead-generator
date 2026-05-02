@@ -49,7 +49,9 @@ export class LeadsController {
   @Post()
   create(@Body() dto: CreateLeadDto) {
     if (dto.emails?.length && filterBusinessEmails(dto.emails).length === 0) {
-      throw new BadRequestException('No valid business emails after domain validation');
+      throw new BadRequestException(
+        'No valid business emails after domain validation',
+      );
     }
     return this.leads.create(dto);
   }

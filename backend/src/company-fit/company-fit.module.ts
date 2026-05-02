@@ -15,7 +15,12 @@ import { LinkIntelCollector } from './collectors/link-intel.collector';
 @Module({
   imports: [
     RegisteredQueuesModule,
-    TypeOrmModule.forFeature([CompanyFitRecord, CompanyFitRunLog, IcpConfig, EmailMessageRecord]),
+    TypeOrmModule.forFeature([
+      CompanyFitRecord,
+      CompanyFitRunLog,
+      IcpConfig,
+      EmailMessageRecord,
+    ]),
   ],
   controllers: [CompanyFitController],
   providers: [

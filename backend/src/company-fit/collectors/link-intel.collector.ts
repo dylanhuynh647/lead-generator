@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { CollectorResult } from '../company-fit.types';
 import { semanticAlternates, textIncludesTerm } from '../company-fit.util';
-import { CollectorContext, SignalCollector } from './signal-collector.interface';
+import {
+  CollectorContext,
+  SignalCollector,
+} from './signal-collector.interface';
 
 @Injectable()
 export class LinkIntelCollector implements SignalCollector {
@@ -20,7 +23,9 @@ export class LinkIntelCollector implements SignalCollector {
     const urls = context.records.flatMap((row) => {
       const links = Array.isArray(row.links) ? row.links : [];
       return links
-        .map((entry) => String((entry as Record<string, unknown>).url ?? '').trim())
+        .map((entry) =>
+          String((entry as Record<string, unknown>).url ?? '').trim(),
+        )
         .filter((url) => url.startsWith('http'));
     });
 
@@ -29,7 +34,11 @@ export class LinkIntelCollector implements SignalCollector {
 
     for (const category of context.icp.target_categories) {
       for (const alt of semanticAlternates(category)) {
-        if (!textIncludesTerm(corpus, alt.replace(/\s+/g, '-')) && !textIncludesTerm(corpus, alt)) continue;
+        if (
+          !textIncludesTerm(corpus, alt.replace(/\s+/g, '-')) &&
+          !textIncludesTerm(corpus, alt)
+        )
+          continue;
         categories.push({
           term: category,
           matched: alt,
@@ -44,7 +53,8 @@ export class LinkIntelCollector implements SignalCollector {
     for (const useCase of context.icp.use_case_keywords) {
       for (const alt of semanticAlternates(useCase)) {
         const slug = alt.replace(/\s+/g, '-');
-        if (!textIncludesTerm(corpus, alt) && !textIncludesTerm(corpus, slug)) continue;
+        if (!textIncludesTerm(corpus, alt) && !textIncludesTerm(corpus, slug))
+          continue;
         useCases.push({
           term: useCase,
           matched: alt,
@@ -58,7 +68,8 @@ export class LinkIntelCollector implements SignalCollector {
 
     for (const vertical of context.icp.target_verticals) {
       const slug = vertical.replace(/\s+/g, '-').toLowerCase();
-      if (!corpus.includes(slug) && !textIncludesTerm(corpus, vertical)) continue;
+      if (!corpus.includes(slug) && !textIncludesTerm(corpus, vertical))
+        continue;
       verticals.push({
         value: vertical,
         source: this.provider,
@@ -128,20 +139,28 @@ export class LinkIntelCollector implements SignalCollector {
     };
   }
 
-  private detectTechByDomain(url: string): { name: string; category: string } | null {
-    const mapping: Array<{ pattern: RegExp; name: string; category: string }> = [
-      { pattern: /shopify\.com/, name: 'Shopify', category: 'commerce' },
-      { pattern: /salesforce\.com/, name: 'Salesforce', category: 'crm' },
-      { pattern: /hubspot\.com/, name: 'HubSpot', category: 'crm' },
-      { pattern: /stripe\.com/, name: 'Stripe', category: 'payments' },
-      { pattern: /klaviyo\.com/, name: 'Klaviyo', category: 'marketing' },
-      { pattern: /zendesk\.com/, name: 'Zendesk', category: 'crm' },
-      { pattern: /netsuite\.com/, name: 'NetSuite', category: 'erp' },
-      { pattern: /quickbooks\.intuit\.com/, name: 'QuickBooks', category: 'accounting' },
-    ];
+  private detectTechByDomain(
+    url: string,
+  ): { name: string; category: string } | null {
+    const mapping: Array<{ pattern: RegExp; name: string; category: string }> =
+      [
+        { pattern: /shopify\.com/, name: 'Shopify', category: 'commerce' },
+        { pattern: /salesforce\.com/, name: 'Salesforce', category: 'crm' },
+        { pattern: /hubspot\.com/, name: 'HubSpot', category: 'crm' },
+        { pattern: /stripe\.com/, name: 'Stripe', category: 'payments' },
+        { pattern: /klaviyo\.com/, name: 'Klaviyo', category: 'marketing' },
+        { pattern: /zendesk\.com/, name: 'Zendesk', category: 'crm' },
+        { pattern: /netsuite\.com/, name: 'NetSuite', category: 'erp' },
+        {
+          pattern: /quickbooks\.intuit\.com/,
+          name: 'QuickBooks',
+          category: 'accounting',
+        },
+      ];
 
     for (const entry of mapping) {
-      if (entry.pattern.test(url)) return { name: entry.name, category: entry.category };
+      if (entry.pattern.test(url))
+        return { name: entry.name, category: entry.category };
     }
 
     return null;

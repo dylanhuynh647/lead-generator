@@ -1,6 +1,9 @@
 import { Transform } from 'class-transformer';
 import { IsString, IsOptional, MaxLength } from 'class-validator';
-import { sanitizeLongText, sanitizeShortText } from '../../common/sanitize-input';
+import {
+  sanitizeLongText,
+  sanitizeShortText,
+} from '../../common/sanitize-input';
 
 export class CreateListDto {
   @Transform(({ value }) => sanitizeShortText(value, 255))

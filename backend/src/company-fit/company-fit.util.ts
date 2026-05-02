@@ -83,7 +83,10 @@ export function textIncludesTerm(text: string, term: string): boolean {
 export function extractDomainFromEmail(address: string): string | null {
   const at = address.lastIndexOf('@');
   if (at < 0) return null;
-  const domain = address.slice(at + 1).trim().toLowerCase();
+  const domain = address
+    .slice(at + 1)
+    .trim()
+    .toLowerCase();
   return domain || null;
 }
 
@@ -124,7 +127,9 @@ export function scoreRound(value: number): number {
   return Math.max(0, Math.min(1, Number(value.toFixed(4))));
 }
 
-export function scoreBand(score: number): 'Strong Fit' | 'Good Fit' | 'Weak Fit' | 'Poor Fit' {
+export function scoreBand(
+  score: number,
+): 'Strong Fit' | 'Good Fit' | 'Weak Fit' | 'Poor Fit' {
   if (score >= 0.8) return 'Strong Fit';
   if (score >= 0.6) return 'Good Fit';
   if (score >= 0.4) return 'Weak Fit';
@@ -135,7 +140,9 @@ export function hashKey(value: string): string {
   return createHash('sha1').update(value).digest('hex');
 }
 
-export function normalizeHeadcountBand(headcount: number | null): HeadcountBand {
+export function normalizeHeadcountBand(
+  headcount: number | null,
+): HeadcountBand {
   if (!headcount || headcount <= 0) return 'unknown';
   if (headcount <= 10) return '1-10';
   if (headcount <= 50) return '11-50';
@@ -144,7 +151,9 @@ export function normalizeHeadcountBand(headcount: number | null): HeadcountBand 
   return '1000+';
 }
 
-export function parseFundingStage(text: string):
+export function parseFundingStage(
+  text: string,
+):
   | 'Pre-seed'
   | 'Seed'
   | 'Series A'
@@ -163,9 +172,16 @@ export function parseFundingStage(text: string):
   return null;
 }
 
-export function inferSeniority(displayName: string | null, text: string): 'executive' | 'director' | 'manager' | 'IC' {
+export function inferSeniority(
+  displayName: string | null,
+  text: string,
+): 'executive' | 'director' | 'manager' | 'IC' {
   const combined = normalizeText(`${displayName ?? ''} ${text}`);
-  if (/\b(ceo|cto|cfo|coo|chief|founder|owner|president|vp|vice president)\b/.test(combined)) {
+  if (
+    /\b(ceo|cto|cfo|coo|chief|founder|owner|president|vp|vice president)\b/.test(
+      combined,
+    )
+  ) {
     return 'executive';
   }
   if (/\bdirector\b/.test(combined)) return 'director';
@@ -178,8 +194,16 @@ export function semanticAlternates(term: string): string[] {
   if (!normalized) return [];
 
   const alternates: Record<string, string[]> = {
-    'inventory management': ['stock management', 'inventory planning', 'warehouse inventory'],
-    'order fulfillment': ['fulfillment operations', 'shipping operations', 'order processing'],
+    'inventory management': [
+      'stock management',
+      'inventory planning',
+      'warehouse inventory',
+    ],
+    'order fulfillment': [
+      'fulfillment operations',
+      'shipping operations',
+      'order processing',
+    ],
     ecommerce: ['e-commerce', 'online retail', 'digital commerce'],
     logistics: ['supply chain', 'shipping', 'distribution'],
     wholesale: ['reseller', 'distributor', 'bulk buyer'],

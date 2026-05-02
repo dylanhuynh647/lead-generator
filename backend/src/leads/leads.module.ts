@@ -9,7 +9,12 @@ import { LeadsController } from './leads.controller';
 import { LeadsService } from './leads.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Lead, AgentRunLog]), RegisteredQueuesModule, SuppressionModule, AiModule],
+  imports: [
+    TypeOrmModule.forFeature([Lead, AgentRunLog]),
+    RegisteredQueuesModule,
+    SuppressionModule,
+    AiModule,
+  ],
   controllers: [LeadsController],
   providers: [LeadsService],
   exports: [LeadsService],

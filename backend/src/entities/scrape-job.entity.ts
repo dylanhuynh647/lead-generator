@@ -24,7 +24,11 @@ export class ScrapeJob {
   @Column({ type: 'text' })
   query: string;
 
-  @Column({ type: 'enum', enum: ScrapeJobStatus, default: ScrapeJobStatus.QUEUED })
+  @Column({
+    type: 'enum',
+    enum: ScrapeJobStatus,
+    default: ScrapeJobStatus.QUEUED,
+  })
   status: ScrapeJobStatus;
 
   @Column({ type: 'int', default: 0 })

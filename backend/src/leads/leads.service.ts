@@ -31,30 +31,56 @@ export class LeadsService {
   ) {}
 
   private emailComplianceProfile() {
-    const companyName = (this.config.get<string>('OUTREACH_BUSINESS_NAME') ?? 'GWSConnect24').trim() || 'GWSConnect24';
-    const senderName = (this.config.get<string>('OUTREACH_SENDER_NAME') ?? companyName).trim() || companyName;
-    const senderTitle = (this.config.get<string>('OUTREACH_SENDER_TITLE') ?? 'Sales Team').trim() || 'Sales Team';
+    const companyName =
+      (
+        this.config.get<string>('OUTREACH_BUSINESS_NAME') ?? 'GWSConnect24'
+      ).trim() || 'GWSConnect24';
+    const senderName =
+      (this.config.get<string>('OUTREACH_SENDER_NAME') ?? companyName).trim() ||
+      companyName;
+    const senderTitle =
+      (
+        this.config.get<string>('OUTREACH_SENDER_TITLE') ?? 'Sales Team'
+      ).trim() || 'Sales Team';
     const senderEmail =
-      (this.config.get<string>('OUTREACH_SENDER_EMAIL') ?? this.config.get<string>('OUTREACH_FROM_EMAIL') ?? 'contact@example.com').trim() ||
-      'contact@example.com';
-    const phone = (this.config.get<string>('OUTREACH_PHONE') ?? '+1 (000) 000-0000').trim() || '+1 (000) 000-0000';
+      (
+        this.config.get<string>('OUTREACH_SENDER_EMAIL') ??
+        this.config.get<string>('OUTREACH_FROM_EMAIL') ??
+        'contact@example.com'
+      ).trim() || 'contact@example.com';
+    const phone =
+      (
+        this.config.get<string>('OUTREACH_PHONE') ?? '+1 (000) 000-0000'
+      ).trim() || '+1 (000) 000-0000';
     const website =
-      (this.config.get<string>('OUTREACH_WEBSITE') ?? 'https://www.gwsconnect24.com').trim() ||
-      'https://www.gwsconnect24.com';
+      (
+        this.config.get<string>('OUTREACH_WEBSITE') ??
+        'https://www.gwsconnect24.com'
+      ).trim() || 'https://www.gwsconnect24.com';
     const postalAddress =
-      (this.config.get<string>('OUTREACH_POSTAL_ADDRESS') ?? '123 Main St, Toronto, ON, Canada').trim() ||
-      '123 Main St, Toronto, ON, Canada';
+      (
+        this.config.get<string>('OUTREACH_POSTAL_ADDRESS') ??
+        '123 Main St, Toronto, ON, Canada'
+      ).trim() || '123 Main St, Toronto, ON, Canada';
     const catalogueUrl =
-      (this.config.get<string>('OUTREACH_CATALOGUE_URL') ?? 'https://www.gwsconnect24.com/').trim() ||
-      'https://www.gwsconnect24.com/';
+      (
+        this.config.get<string>('OUTREACH_CATALOGUE_URL') ??
+        'https://www.gwsconnect24.com/'
+      ).trim() || 'https://www.gwsconnect24.com/';
     const bookCallUrl =
-      (this.config.get<string>('OUTREACH_BOOK_CALL_URL') ?? 'https://www.gwsconnect24.com/book-a-demo').trim() ||
-      'https://www.gwsconnect24.com/book-a-demo';
+      (
+        this.config.get<string>('OUTREACH_BOOK_CALL_URL') ??
+        'https://www.gwsconnect24.com/book-a-demo'
+      ).trim() || 'https://www.gwsconnect24.com/book-a-demo';
     const unsubscribeEmail =
-      (this.config.get<string>('OUTREACH_UNSUBSCRIBE_EMAIL') ?? senderEmail).trim() || senderEmail;
+      (
+        this.config.get<string>('OUTREACH_UNSUBSCRIBE_EMAIL') ?? senderEmail
+      ).trim() || senderEmail;
     const unsubscribeUrl =
-      (this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ?? `mailto:${unsubscribeEmail}?subject=Unsubscribe`).trim() ||
-      `mailto:${unsubscribeEmail}?subject=Unsubscribe`;
+      (
+        this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ??
+        `mailto:${unsubscribeEmail}?subject=Unsubscribe`
+      ).trim() || `mailto:${unsubscribeEmail}?subject=Unsubscribe`;
     const unsubscribeText = unsubscribeUrl
       ? `To unsubscribe from future messages, click: ${unsubscribeUrl} or reply with "Unsubscribe".`
       : `To unsubscribe from future messages, reply with "unsubscribe" or email ${unsubscribeEmail}.`;
@@ -95,7 +121,18 @@ export class LeadsService {
     if (!parts.length) return host;
     if (parts.length === 1) return parts[0];
 
-    const generic = new Set(['co', 'com', 'net', 'org', 'io', 'biz', 'info', 'gov', 'edu', 'ac']);
+    const generic = new Set([
+      'co',
+      'com',
+      'net',
+      'org',
+      'io',
+      'biz',
+      'info',
+      'gov',
+      'edu',
+      'ac',
+    ]);
     for (let i = parts.length - 2; i >= 0; i -= 1) {
       if (!generic.has(parts[i])) {
         return parts[i];
@@ -122,7 +159,8 @@ export class LeadsService {
         const normalized = part.toLowerCase();
         if (/^\d+$/.test(part)) return part;
         if (index > 0 && minorWords.has(normalized)) return normalized;
-        if (/^[a-z]{1,3}$/i.test(part) && part === part.toUpperCase()) return part;
+        if (/^[a-z]{1,3}$/i.test(part) && part === part.toUpperCase())
+          return part;
         return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
       })
       .join(' ');
@@ -149,23 +187,34 @@ export class LeadsService {
       .replace(/\s+/g, ' ')
       .trim();
 
-    const slugLike = /[-_]/.test(stripped) || stripped === stripped.toLowerCase();
+    const slugLike =
+      /[-_]/.test(stripped) || stripped === stripped.toLowerCase();
     return slugLike ? this.toDisplayCompanyName(stripped) : stripped;
   }
 
   private resolveCompanyName(dto: CreateLeadDto): string {
     const providedName = this.normalizeCompanyName(dto.companyName);
-    const urlHint = this.normalizeCompanyName(dto.domain?.trim() || dto.sourceUrl || '');
+    const urlHint = this.normalizeCompanyName(
+      dto.domain?.trim() || dto.sourceUrl || '',
+    );
 
-    if (!this.isValidCompanyName(providedName) && this.isValidCompanyName(urlHint)) {
+    if (
+      !this.isValidCompanyName(providedName) &&
+      this.isValidCompanyName(urlHint)
+    ) {
       return urlHint;
     }
 
     const rawProvided = dto.companyName.trim();
-    const providedLooksLikeUrl = /^https?:\/\//i.test(rawProvided) || /www\./i.test(rawProvided);
-    const providedLooksNoisy = rawProvided.split(/\s+/).length > 8 || /[|]/.test(rawProvided);
+    const providedLooksLikeUrl =
+      /^https?:\/\//i.test(rawProvided) || /www\./i.test(rawProvided);
+    const providedLooksNoisy =
+      rawProvided.split(/\s+/).length > 8 || /[|]/.test(rawProvided);
 
-    if ((providedLooksLikeUrl || providedLooksNoisy) && this.isValidCompanyName(urlHint)) {
+    if (
+      (providedLooksLikeUrl || providedLooksNoisy) &&
+      this.isValidCompanyName(urlHint)
+    ) {
       return urlHint;
     }
 
@@ -195,33 +244,49 @@ export class LeadsService {
     return true;
   }
 
-  async create(dto: CreateLeadDto, options?: { skipEnrichmentQueue?: boolean }): Promise<Lead> {
+  async create(
+    dto: CreateLeadDto,
+    options?: { skipEnrichmentQueue?: boolean },
+  ): Promise<Lead> {
     const emails = filterBusinessEmails(dto.emails);
     const domain = dto.domain?.trim().toLowerCase() || null;
     const resolvedCompanyName = this.resolveCompanyName(dto);
-    const normalizedCompanyLabel = this.normalizeCompanyName(resolvedCompanyName);
+    const normalizedCompanyLabel =
+      this.normalizeCompanyName(resolvedCompanyName);
     if (!this.isValidCompanyName(normalizedCompanyLabel)) {
       throw new BadRequestException('Lead must map to a real company');
     }
     if (!emails.length && !dto.contactUrl?.trim()) {
-      throw new BadRequestException('Lead must include at least one contact signal (business email or contact URL)');
+      throw new BadRequestException(
+        'Lead must include at least one contact signal (business email or contact URL)',
+      );
     }
     const normalizedCompanyName = normalizedCompanyLabel.toLowerCase();
-    const mergeCandidateOfId = await this.findDuplicateMergeTarget(normalizedCompanyName, domain, emails);
+    const mergeCandidateOfId = await this.findDuplicateMergeTarget(
+      normalizedCompanyName,
+      domain,
+      emails,
+    );
     const hasInlineScore = typeof dto.score === 'number';
 
     if (mergeCandidateOfId) {
-      const existing = await this.repo.findOne({ where: { id: mergeCandidateOfId } });
+      const existing = await this.repo.findOne({
+        where: { id: mergeCandidateOfId },
+      });
       if (existing) {
-        const incomingScore = hasInlineScore ? Math.max(0, Math.min(100, dto.score!)) : null;
+        const incomingScore = hasInlineScore
+          ? Math.max(0, Math.min(100, dto.score!))
+          : null;
         existing.emails = Array.from(new Set([...existing.emails, ...emails]));
         if (!existing.domain && domain) existing.domain = domain;
-        if (!existing.contactUrl && dto.contactUrl) existing.contactUrl = dto.contactUrl;
+        if (!existing.contactUrl && dto.contactUrl)
+          existing.contactUrl = dto.contactUrl;
         if (!existing.consentBasisUrl && dto.consentBasisUrl) {
           existing.consentBasisUrl = dto.consentBasisUrl;
         }
         if (!existing.summary && (dto.summary || dto.initialSummary)) {
-          existing.summary = dto.summary?.trim() || dto.initialSummary?.trim() || null;
+          existing.summary =
+            dto.summary?.trim() || dto.initialSummary?.trim() || null;
         }
         if (incomingScore != null) {
           existing.score = Math.max(existing.score ?? 0, incomingScore);
@@ -257,7 +322,11 @@ export class LeadsService {
     });
     const saved = await this.repo.save(lead);
     if (!options?.skipEnrichmentQueue && !hasInlineScore) {
-      await this.enrichQueue.add('enrich-lead', { leadId: saved.id }, { jobId: `enrich-${saved.id}` });
+      await this.enrichQueue.add(
+        'enrich-lead',
+        { leadId: saved.id },
+        { jobId: `enrich-${saved.id}` },
+      );
     }
     return saved;
   }
@@ -286,7 +355,9 @@ export class LeadsService {
     if (normalizedCompanyName) {
       const byCompany = await this.repo
         .createQueryBuilder('l')
-        .where('LOWER(l.companyName) = :company', { company: normalizedCompanyName })
+        .where('LOWER(l.companyName) = :company', {
+          company: normalizedCompanyName,
+        })
         .orderBy('l.createdAt', 'ASC')
         .getOne();
       if (byCompany) return byCompany.id;
@@ -298,13 +369,23 @@ export class LeadsService {
   async findFiltered(q: LeadQueryDto): Promise<Lead[]> {
     const qb = this.repo.createQueryBuilder('l').orderBy('l.createdAt', 'DESC');
     if (q.status) qb.andWhere('l.status = :status', { status: q.status });
-    if (q.productName) qb.andWhere('l.productName ILIKE :productName', { productName: `%${q.productName}%` });
-    if (q.industry) qb.andWhere('l.industry ILIKE :industry', { industry: `%${q.industry}%` });
-    if (q.location) qb.andWhere('l.location ILIKE :loc', { loc: `%${q.location}%` });
-    if (q.scoreMin != null) qb.andWhere('l.score >= :smin', { smin: q.scoreMin });
-    if (q.scoreMax != null) qb.andWhere('l.score <= :smax', { smax: q.scoreMax });
+    if (q.productName)
+      qb.andWhere('l.productName ILIKE :productName', {
+        productName: `%${q.productName}%`,
+      });
+    if (q.industry)
+      qb.andWhere('l.industry ILIKE :industry', {
+        industry: `%${q.industry}%`,
+      });
+    if (q.location)
+      qb.andWhere('l.location ILIKE :loc', { loc: `%${q.location}%` });
+    if (q.scoreMin != null)
+      qb.andWhere('l.score >= :smin', { smin: q.scoreMin });
+    if (q.scoreMax != null)
+      qb.andWhere('l.score <= :smax', { smax: q.scoreMax });
     if (q.source) qb.andWhere('l.sourceType = :st', { st: q.source });
-    if (q.dateFrom) qb.andWhere('l.scrapedAt >= :df', { df: new Date(q.dateFrom) });
+    if (q.dateFrom)
+      qb.andWhere('l.scrapedAt >= :df', { df: new Date(q.dateFrom) });
     if (q.dateTo) qb.andWhere('l.scrapedAt <= :dt', { dt: new Date(q.dateTo) });
     return qb.getMany();
   }
@@ -414,15 +495,26 @@ export class LeadsService {
     });
   }
 
-  async createEmailDrafts(leadIds: string[]): Promise<{ drafts: Array<{ leadId: string; subject: string; body: string; recipients: string[] }> }> {
-    const ids = Array.from(new Set((leadIds ?? []).map((id) => String(id).trim()).filter(Boolean)));
+  async createEmailDrafts(leadIds: string[]): Promise<{
+    drafts: Array<{
+      leadId: string;
+      subject: string;
+      body: string;
+      recipients: string[];
+    }>;
+  }> {
+    const ids = Array.from(
+      new Set((leadIds ?? []).map((id) => String(id).trim()).filter(Boolean)),
+    );
     if (!ids.length) {
       throw new BadRequestException('leadIds is required');
     }
 
     const selected = await this.repo.find({ where: { id: In(ids) } });
     const byId = new Map(selected.map((lead) => [lead.id, lead]));
-    const ordered = ids.map((id) => byId.get(id)).filter((lead): lead is Lead => !!lead);
+    const ordered = ids
+      .map((id) => byId.get(id))
+      .filter((lead): lead is Lead => !!lead);
 
     if (!ordered.length) {
       throw new BadRequestException('No matching leads found');
@@ -444,7 +536,9 @@ export class LeadsService {
     return { drafts };
   }
 
-  static toCsv(rows: Awaited<ReturnType<LeadsService['listExportRows']>>): string {
+  static toCsv(
+    rows: Awaited<ReturnType<LeadsService['listExportRows']>>,
+  ): string {
     const headers = [
       'company_name',
       'domain',

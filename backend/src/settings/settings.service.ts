@@ -13,7 +13,9 @@ export class SettingsService implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    const existing = await this.repo.findOne({ where: { id: SETTINGS_ROW_ID } });
+    const existing = await this.repo.findOne({
+      where: { id: SETTINGS_ROW_ID },
+    });
     if (!existing) {
       await this.repo.save(
         this.repo.create({
@@ -27,7 +29,9 @@ export class SettingsService implements OnModuleInit {
   }
 
   async get(): Promise<PlatformSettings> {
-    const row = await this.repo.findOneOrFail({ where: { id: SETTINGS_ROW_ID } });
+    const row = await this.repo.findOneOrFail({
+      where: { id: SETTINGS_ROW_ID },
+    });
     return row;
   }
 
@@ -60,7 +64,12 @@ export class SettingsService implements OnModuleInit {
         domains
           .map((d) => d.trim().toLowerCase())
           .filter((d) => d.length > 0)
-          .map((d) => d.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, '')),
+          .map((d) =>
+            d
+              .replace(/^https?:\/\//, '')
+              .replace(/^www\./, '')
+              .replace(/\/$/, ''),
+          ),
       ),
     );
 

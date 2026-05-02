@@ -10,7 +10,7 @@ import { AiModule } from '../ai/ai.module';
 import { LeadsModule } from '../leads/leads.module';
 import { ApolloCsvLookupService } from './apollo-csv-lookup.service';
 import { DirectoryAdapter } from './directory.adapter';
-import { MapsAdapter } from './maps.adapter';
+import { GoogleSearchAdapter } from './google-search.adapter';
 import { ProspectFitVerifierService } from './prospect-fit-verifier.service';
 import { ScrapeRunnerService } from './scrape-runner.service';
 import { ScraperService } from './scraper.service';
@@ -21,12 +21,19 @@ import { WebsiteAdapter } from './website.adapter';
   imports: [
     LeadsModule,
     AiModule,
-    TypeOrmModule.forFeature([ProductProfile, ComplianceDecision, PlatformSettings, Lead, AgentRunLog, ApolloCompany]),
+    TypeOrmModule.forFeature([
+      ProductProfile,
+      ComplianceDecision,
+      PlatformSettings,
+      Lead,
+      AgentRunLog,
+      ApolloCompany,
+    ]),
   ],
   providers: [
     ScraperService,
     WebsiteAdapter,
-    MapsAdapter,
+    GoogleSearchAdapter,
     DirectoryAdapter,
     ApolloCsvLookupService,
     ProspectFitVerifierService,

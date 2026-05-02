@@ -1,4 +1,15 @@
-import { IsArray, IsEmail, IsEnum, IsInt, IsOptional, IsString, IsUrl, Max, Min, MinLength } from 'class-validator';
+import {
+  IsArray,
+  IsEmail,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Max,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { Jurisdiction, LeadSourceType } from '../../entities/enums';
 
 export class CreateLeadDto {

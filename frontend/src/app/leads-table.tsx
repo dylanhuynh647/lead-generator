@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiPost } from "@/lib/api";
 import AddToListModal from "@/components/add-to-list-modal";
 import ModernDropdown from "@/components/modern-dropdown";
-import { getList, type ListSummary } from "@/lib/lists-api";
+import { ModernInput, ModernTextarea } from "@/components/ui/form-controls";
+import { INPUT_LIMITS, isValidEmail, sanitizeEmailInput, sanitizeLongTextInput, sanitizeTextInput } from "@/lib/input-sanitizers";
+import { getList, getLists, type ListSummary } from "@/lib/lists-api";
 import ProgressOverlay from "./progress-overlay";
 
 export type Lead = {
@@ -141,7 +143,7 @@ type WorkingDraft = EmailDraft & {
 };
 
 function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase();
+  return sanitizeEmailInput(value);
 }
 
 function uniqueEmails(values: string[]): string[] {
@@ -220,6 +222,14 @@ function FilterIcon() {
   );
 }
 
+function ListPlusIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M4.75 3A2.75 2.75 0 0 0 2 5.75v8.5A2.75 2.75 0 0 0 4.75 17h5.5a.75.75 0 0 0 0-1.5h-5.5c-.69 0-1.25-.56-1.25-1.25v-8.5c0-.69.56-1.25 1.25-1.25h10.5c.69 0 1.25.56 1.25 1.25v4.5a.75.75 0 0 0 1.5 0v-4.5A2.75 2.75 0 0 0 15.25 3H4.75Zm1.5 4a.75.75 0 0 0 0 1.5h7.5a.75.75 0 0 0 0-1.5h-7.5Zm0 3.25a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Zm8.5 2a.75.75 0 0 1 .75.75v1.25h1.25a.75.75 0 0 1 0 1.5H15.5V17a.75.75 0 0 1-1.5 0v-1.25h-1.25a.75.75 0 0 1 0-1.5H14V13a.75.75 0 0 1 .75-.75Z" />
+    </svg>
+  );
+}
+
 type LeadsTableProps = {
   leads: Lead[];
   lists: ListSummary[];
@@ -228,6 +238,7 @@ type LeadsTableProps = {
 export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const [allLeads, setAllLeads] = useState<Lead[]>(leads);
   const [tableLeads, setTableLeads] = useState<Lead[]>(leads);
+  const [listSummaries, setListSummaries] = useState<ListSummary[]>(lists);
   const [selectedListId, setSelectedListId] = useState("");
   const [listLeadsById, setListLeadsById] = useState<Record<string, Lead[]>>({});
   const [listLoadingId, setListLoadingId] = useState<string | null>(null);
@@ -252,6 +263,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const [emailProgressStage, setEmailProgressStage] = useState<"idle" | "generating" | "regenerating">("idle");
   const [workingDraftsByLeadId, setWorkingDraftsByLeadId] = useState<Record<string, WorkingDraft>>({});
   const [recipientInput, setRecipientInput] = useState("");
+  const [recipientError, setRecipientError] = useState<string | null>(null);
   const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null);
   const pageSize = 8;
   const selectedListIdRef = useRef(selectedListId);
@@ -263,12 +275,12 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const listOptions = useMemo(() => {
     return [
       { value: "", label: `All leads (${allLeads.length})` },
-      ...lists.map((list) => ({
+      ...listSummaries.map((list) => ({
         value: list.id,
         label: `${list.name} (${list.itemCount} leads)`,
       })),
     ];
-  }, [allLeads.length, lists]);
+  }, [allLeads.length, listSummaries]);
 
   const productOptions = useMemo(() => {
     return Array.from(new Set(tableLeads.map((lead) => lead.productName ?? "Unassigned"))).sort((a, b) =>
@@ -355,6 +367,10 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
       setTableLeads(leads);
     }
   }, [leads]);
+
+  useEffect(() => {
+    setListSummaries(lists);
+  }, [lists]);
 
   useEffect(() => {
     if (selectedListId) return;
@@ -471,6 +487,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   function closeDraftModal() {
     setDraftLead(null);
     setRecipientInput("");
+    setRecipientError(null);
     setDraftSavedNotice(null);
   }
 
@@ -495,7 +512,14 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
 
   function addRecipient() {
     const normalized = normalizeEmail(recipientInput);
-    if (!normalized) return;
+    if (!normalized) {
+      setRecipientError("Enter an email address.");
+      return;
+    }
+    if (!isValidEmail(normalized)) {
+      setRecipientError("Enter a valid email address.");
+      return;
+    }
 
     updateWorkingDraft((current) => {
       if (current.recipients.includes(normalized)) {
@@ -508,6 +532,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
       };
     });
     setRecipientInput("");
+    setRecipientError(null);
     setDraftSavedNotice(null);
   }
 
@@ -547,6 +572,54 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     }));
 
     setDraftSavedNotice("Draft edits saved.");
+  }
+
+  async function handleAddToListSuccess(result: {
+    listId: string;
+    createdList?: ListSummary;
+    addedCount: number;
+  }) {
+    setBulkActionError(null);
+    const attemptedCount = selectedLeadIds.length;
+    const addedLabel =
+      result.addedCount === 0
+        ? "Those selected leads were already in the list."
+        : `Added ${result.addedCount} selected lead${result.addedCount === 1 ? "" : "s"} to a list.`;
+    setBulkActionNotice(addedLabel);
+
+    setListSummaries((current) => {
+      const exists = current.some((list) => list.id === result.listId);
+      const seeded = result.createdList && !exists ? [result.createdList, ...current] : current;
+      return seeded.map((list) =>
+        list.id === result.listId
+          ? {
+              ...list,
+              itemCount: Math.max(list.itemCount + result.addedCount, list.itemCount),
+            }
+          : list,
+      );
+    });
+
+    setListLeadsById((current) => {
+      const existing = current[result.listId];
+      if (!existing) return current;
+      const existingIds = new Set(existing.map((lead) => lead.id));
+      const additions = selectedLeads.filter((lead) => !existingIds.has(lead.id));
+      if (!additions.length) return current;
+      return {
+        ...current,
+        [result.listId]: [...additions, ...existing],
+      };
+    });
+
+    if (result.addedCount !== attemptedCount) {
+      try {
+        const freshLists = await getLists();
+        setListSummaries(freshLists);
+      } catch {
+        // The optimistic count is good enough if the refresh fails.
+      }
+    }
   }
 
   async function regenerateEmailDraft() {
@@ -810,11 +883,12 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                 <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
                   Search by company name
                 </span>
-                <input
+                <ModernInput
                   value={companyQuery}
-                  onChange={(event) => setCompanyQuery(event.target.value)}
+                  onChange={(event) => setCompanyQuery(sanitizeTextInput(event.target.value, INPUT_LIMITS.shortText))}
+                  maxLength={INPUT_LIMITS.shortText}
                   placeholder="Type a company name"
-                  className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
+                  className="border-white/10 bg-[rgba(3,8,22,0.62)]"
                 />
               </label>
 
@@ -890,8 +964,9 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
               type="button"
               onClick={() => setShowAddToListModal(true)}
               disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
-              className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full border border-cyan-300/35 bg-cyan-300/10 px-3 py-1 text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
+              <ListPlusIcon />
               Add to list
             </button>
             <button
@@ -1169,17 +1244,22 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                     )}
                   </div>
                   <div className="mt-3 flex gap-2">
-                    <input
+                    <ModernInput
                       value={recipientInput}
-                      onChange={(event) => setRecipientInput(event.target.value)}
+                      onChange={(event) => {
+                        setRecipientInput(sanitizeEmailInput(event.target.value));
+                        setRecipientError(null);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
                           addRecipient();
                         }
                       }}
+                      maxLength={INPUT_LIMITS.email}
+                      invalid={!!recipientError}
                       placeholder="Add recipient email"
-                      className="w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
+                      className="mt-0"
                     />
                     <button
                       type="button"
@@ -1189,22 +1269,23 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                       Add
                     </button>
                   </div>
+                  {recipientError ? <p className="mt-2 text-xs text-rose-300">{recipientError}</p> : null}
                 </div>
 
                 <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                   <p className="text-xs uppercase tracking-[0.22em] text-white/45">Subject</p>
-                  <input
+                  <ModernInput
                     value={activeWorkingDraft?.subject ?? ""}
                     onChange={(event) => {
                       setDraftSavedNotice(null);
                       updateWorkingDraft((current) => ({
                         ...current,
-                        subject: event.target.value,
+                        subject: sanitizeTextInput(event.target.value, INPUT_LIMITS.mediumText),
                         dirty: true,
                       }));
                     }}
+                    maxLength={INPUT_LIMITS.mediumText}
                     placeholder={draftsLoading && !draftEmail ? "Generating subject..." : "Enter email subject"}
-                    className="mt-2 w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
                   />
                 </div>
 
@@ -1232,16 +1313,17 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                   </span>
                 </div>
                 <div className="mt-4">
-                  <textarea
+                  <ModernTextarea
                     value={activeWorkingDraft?.body ?? ""}
                     onChange={(event) => {
                       setDraftSavedNotice(null);
                       updateWorkingDraft((current) => ({
                         ...current,
-                        body: event.target.value,
+                        body: sanitizeLongTextInput(event.target.value, INPUT_LIMITS.longText),
                         dirty: true,
                       }));
                     }}
+                    maxLength={INPUT_LIMITS.longText}
                     placeholder={
                       draftsLoading && !draftEmail
                         ? "Generating compliant draft email..."
@@ -1294,11 +1376,8 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
         isOpen={showAddToListModal}
         onClose={() => setShowAddToListModal(false)}
         leadIds={selectedLeadIds}
-        onSuccess={() => {
-          setBulkActionError(null);
-          setBulkActionNotice(
-            `Added ${selectedLeadIds.length} selected lead${selectedLeadIds.length === 1 ? "" : "s"} to a list.`,
-          );
+        onSuccess={(result) => {
+          void handleAddToListSuccess(result);
         }}
       />
 

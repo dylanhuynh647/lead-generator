@@ -1,5 +1,12 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { sanitizeShortText } from '../../common/sanitize-input';
 
 export type QueryGenerationModeDto = 'standard' | 'extended';

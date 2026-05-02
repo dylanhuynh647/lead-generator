@@ -6,7 +6,7 @@ export enum LeadStatus {
 
 export enum LeadSourceType {
   WEBSITE = 'website',
-  GOOGLE_MAPS = 'google_maps',
+  GOOGLE_SEARCH = 'google_search',
   DIRECTORY = 'directory',
 }
 
@@ -22,7 +22,7 @@ export enum PersonaSource {
 }
 
 export enum QuerySourceType {
-  GOOGLE_MAPS = 'googleMaps',
+  GOOGLE_SEARCH = 'googleSearch',
   OPEN_WEB = 'openWeb',
   DIRECTORIES = 'directories',
 }

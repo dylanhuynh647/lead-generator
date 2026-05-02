@@ -15,11 +15,20 @@ export class DirectoryAdapter {
   ) {}
 
   private maxMatches(): number {
-    return Math.max(1, Math.min(250, Number(this.config.get('SCRAPER_APOLLO_MAX_MATCHES') ?? 50)));
+    return Math.max(
+      1,
+      Math.min(
+        250,
+        Number(this.config.get('SCRAPER_APOLLO_MAX_MATCHES') ?? 50),
+      ),
+    );
   }
 
   private maxWebsiteCrawls(): number {
-    return Math.max(0, Math.min(50, Number(this.config.get('SCRAPER_APOLLO_CRAWL_LIMIT') ?? 10)));
+    return Math.max(
+      0,
+      Math.min(50, Number(this.config.get('SCRAPER_APOLLO_CRAWL_LIMIT') ?? 10)),
+    );
   }
 
   private crawlTimeoutMs(): number {
@@ -110,7 +119,8 @@ export class DirectoryAdapter {
     },
     query: string,
   ): WebsiteLeadPayload {
-    const sourceUrl = match.website ?? `https://apollo.local/company/${match.id}`;
+    const sourceUrl =
+      match.website ?? `https://apollo.local/company/${match.id}`;
     const summaryBits = [
       `Apollo CSV match for query: ${query}`,
       match.industry ? `Industry: ${match.industry}` : null,
@@ -135,7 +145,10 @@ export class DirectoryAdapter {
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let handle: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);

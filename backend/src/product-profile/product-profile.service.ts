@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -39,7 +43,9 @@ export class ProductProfileService {
   ) {}
 
   private targetCompaniesPerProduct(): number {
-    const raw = Number(this.config.get('SCRAPER_TARGET_COMPANIES_PER_PRODUCT') ?? 20);
+    const raw = Number(
+      this.config.get('SCRAPER_TARGET_COMPANIES_PER_PRODUCT') ?? 20,
+    );
     if (!Number.isFinite(raw)) return 20;
     return Math.max(1, Math.min(500, Math.trunc(raw)));
   }
@@ -60,9 +66,16 @@ export class ProductProfileService {
     personas: Persona[],
     queries: Query[],
   ): { selected: Query[]; budgetedMaxQueries: number } {
-    const enabledPersonaIds = new Set(personas.filter((persona) => persona.enabled).map((persona) => persona.id));
+    const enabledPersonaIds = new Set(
+      personas
+        .filter((persona) => persona.enabled)
+        .map((persona) => persona.id),
+    );
     const runnable = queries.filter(
-      (query) => query.enabled && enabledPersonaIds.has(query.personaId) && !query.scrapeJobId,
+      (query) =>
+        query.enabled &&
+        enabledPersonaIds.has(query.personaId) &&
+        !query.scrapeJobId,
     );
     if (!runnable.length) {
       return { selected: [], budgetedMaxQueries: 0 };
@@ -71,7 +84,10 @@ export class ProductProfileService {
     const targetCompanies = this.targetCompaniesPerProduct();
     const estPerQuery = this.estimatedCompaniesPerQuery();
     const perPersonaCap = this.maxQueriesPerPersonaForRun();
-    const budgetedMaxQueries = Math.max(1, Math.ceil(targetCompanies / estPerQuery));
+    const budgetedMaxQueries = Math.max(
+      1,
+      Math.ceil(targetCompanies / estPerQuery),
+    );
 
     const byPersona = new Map<string, Query[]>();
     for (const query of runnable) {
@@ -122,8 +138,8 @@ export class ProductProfileService {
 
   private mapQuerySourceType(sourceType: QuerySourceType): LeadSourceType {
     switch (sourceType) {
-      case QuerySourceType.GOOGLE_MAPS:
-        return LeadSourceType.GOOGLE_MAPS;
+      case QuerySourceType.GOOGLE_SEARCH:
+        return LeadSourceType.GOOGLE_SEARCH;
       case QuerySourceType.DIRECTORIES:
         return LeadSourceType.DIRECTORY;
       case QuerySourceType.OPEN_WEB:
@@ -146,19 +162,28 @@ export class ProductProfileService {
       this.queries.count({ where: { querySetId } }),
     ]);
 
-    await this.querySets.update({ id: querySetId }, { totalPersonas, totalQueries });
+    await this.querySets.update(
+      { id: querySetId },
+      { totalPersonas, totalQueries },
+    );
   }
 
-  private async resolveProfileForQuerySet(dto: GenerateQuerySetDto): Promise<ProductProfile> {
+  private async resolveProfileForQuerySet(
+    dto: GenerateQuerySetDto,
+  ): Promise<ProductProfile> {
     if (dto.productProfileId) {
-      const profile = await this.repo.findOne({ where: { id: dto.productProfileId } });
+      const profile = await this.repo.findOne({
+        where: { id: dto.productProfileId },
+      });
       if (!profile) {
         throw new NotFoundException('Product profile not found');
       }
 
       profile.productName = dto.productName.trim();
       profile.productCategory = dto.productCategory.trim();
-      profile.targetRegions = Array.from(new Set([...(profile.targetRegions ?? []), dto.region.trim()]));
+      profile.targetRegions = Array.from(
+        new Set([...(profile.targetRegions ?? []), dto.region.trim()]),
+      );
       return this.repo.save(profile);
     }
 
@@ -169,7 +194,9 @@ export class ProductProfileService {
 
     if (existing) {
       existing.productCategory = dto.productCategory.trim();
-      existing.targetRegions = Array.from(new Set([...(existing.targetRegions ?? []), dto.region.trim()]));
+      existing.targetRegions = Array.from(
+        new Set([...(existing.targetRegions ?? []), dto.region.trim()]),
+      );
       return this.repo.save(existing);
     }
 
@@ -202,7 +229,13 @@ export class ProductProfileService {
   private async persistGeneratedQuerySet(
     profile: ProductProfile,
     region: string,
-    generated: Array<BuyerPersona & { googleMaps: string[]; openWeb: string[]; directories: string[] }>,
+    generated: Array<
+      BuyerPersona & {
+        googleSearch: string[];
+        openWeb: string[];
+        directories: string[];
+      }
+    >,
   ) {
     if (!generated.length) {
       throw new BadRequestException('No personas were generated');
@@ -234,13 +267,13 @@ export class ProductProfileService {
       );
 
       const rows: Query[] = [];
-      for (const [queryIndex, text] of persona.googleMaps.entries()) {
+      for (const [queryIndex, text] of persona.googleSearch.entries()) {
         rows.push(
           this.queries.create({
             querySetId: querySet.id,
             personaId: savedPersona.id,
             text,
-            sourceType: QuerySourceType.GOOGLE_MAPS,
+            sourceType: QuerySourceType.GOOGLE_SEARCH,
             enabled: true,
             source: QuerySourceOrigin.AI_GENERATED,
             scrapeJobId: null,
@@ -284,12 +317,20 @@ export class ProductProfileService {
 
     await this.recomputeQuerySetTotals(querySet.id);
     const saved = await this.querySets.findOne({ where: { id: querySet.id } });
-    if (!saved) throw new NotFoundException('Query set not found after creation');
+    if (!saved)
+      throw new NotFoundException('Query set not found after creation');
     return this.toQuerySetResponse(saved);
   }
 
   private async buildQueryPerformanceMap(): Promise<
-    Map<string, { avgLeadsFound: number; runCount: number; quality: 'low' | 'neutral' | 'high' }>
+    Map<
+      string,
+      {
+        avgLeadsFound: number;
+        runCount: number;
+        quality: 'low' | 'neutral' | 'high';
+      }
+    >
   > {
     const recentJobs = (await this.scrapeJobs.findAll()).slice(0, 500);
     const aggregates = new Map<string, { leads: number; runs: number }>();
@@ -303,10 +344,18 @@ export class ProductProfileService {
       aggregates.set(key, current);
     }
 
-    const out = new Map<string, { avgLeadsFound: number; runCount: number; quality: 'low' | 'neutral' | 'high' }>();
+    const out = new Map<
+      string,
+      {
+        avgLeadsFound: number;
+        runCount: number;
+        quality: 'low' | 'neutral' | 'high';
+      }
+    >();
     for (const [key, value] of aggregates.entries()) {
       const avgLeadsFound = value.runs > 0 ? value.leads / value.runs : 0;
-      const quality: 'low' | 'neutral' | 'high' = avgLeadsFound <= 2 ? 'low' : avgLeadsFound >= 8 ? 'high' : 'neutral';
+      const quality: 'low' | 'neutral' | 'high' =
+        avgLeadsFound <= 2 ? 'low' : avgLeadsFound >= 8 ? 'high' : 'neutral';
       out.set(key, {
         avgLeadsFound,
         runCount: value.runs,
@@ -322,7 +371,8 @@ export class ProductProfileService {
     const rates: number[] = [];
 
     for (const job of recentJobs) {
-      const tier2Attempts = Number(job.tier2SuccessCount ?? 0) + Number(job.tier2SkipCount ?? 0);
+      const tier2Attempts =
+        Number(job.tier2SuccessCount ?? 0) + Number(job.tier2SkipCount ?? 0);
       const totalAttempts = tier2Attempts + Number(job.tier1SuccessCount ?? 0);
       if (totalAttempts <= 0) continue;
       rates.push(tier2Attempts / totalAttempts);
@@ -337,29 +387,43 @@ export class ProductProfileService {
   }
 
   private async toQuerySetResponse(querySet: QuerySet) {
-    const profile = await this.repo.findOne({ where: { id: querySet.productProfileId } });
+    const profile = await this.repo.findOne({
+      where: { id: querySet.productProfileId },
+    });
     if (!profile) {
       throw new NotFoundException('Product profile not found for query set');
     }
 
-    const [personas, queries, perfMap, tier2EscalationRate] = await Promise.all([
-      this.personas.find({ where: { querySetId: querySet.id }, order: { sortOrder: 'ASC', createdAt: 'ASC' } }),
-      this.queries.find({ where: { querySetId: querySet.id }, order: { sortOrder: 'ASC', createdAt: 'ASC' } }),
-      this.buildQueryPerformanceMap(),
-      this.estimateTier2EscalationRate(),
-    ]);
+    const [personas, queries, perfMap, tier2EscalationRate] = await Promise.all(
+      [
+        this.personas.find({
+          where: { querySetId: querySet.id },
+          order: { sortOrder: 'ASC', createdAt: 'ASC' },
+        }),
+        this.queries.find({
+          where: { querySetId: querySet.id },
+          order: { sortOrder: 'ASC', createdAt: 'ASC' },
+        }),
+        this.buildQueryPerformanceMap(),
+        this.estimateTier2EscalationRate(),
+      ],
+    );
 
     const grouped = new Map<
       string,
       {
-        googleMaps: Array<unknown>;
+        googleSearch: Array<unknown>;
         openWeb: Array<unknown>;
         directories: Array<unknown>;
       }
     >();
 
     for (const persona of personas) {
-      grouped.set(persona.id, { googleMaps: [], openWeb: [], directories: [] });
+      grouped.set(persona.id, {
+        googleSearch: [],
+        openWeb: [],
+        directories: [],
+      });
     }
 
     for (const query of queries) {
@@ -382,8 +446,8 @@ export class ProductProfileService {
           : null,
       };
 
-      if (query.sourceType === QuerySourceType.GOOGLE_MAPS) {
-        bucket.googleMaps.push(queryPayload);
+      if (query.sourceType === QuerySourceType.GOOGLE_SEARCH) {
+        bucket.googleSearch.push(queryPayload);
       } else if (query.sourceType === QuerySourceType.OPEN_WEB) {
         bucket.openWeb.push(queryPayload);
       } else {
@@ -399,18 +463,29 @@ export class ProductProfileService {
       reasoning: persona.reasoning,
       enabled: persona.enabled,
       source: persona.source,
-      queries: grouped.get(persona.id) ?? { googleMaps: [], openWeb: [], directories: [] },
+      queries: grouped.get(persona.id) ?? {
+        googleSearch: [],
+        openWeb: [],
+        directories: [],
+      },
     }));
 
-    const enabledPersonaIds = new Set(personas.filter((persona) => persona.enabled).map((persona) => persona.id));
-    const enabledQueries = queries.filter((query) => query.enabled && enabledPersonaIds.has(query.personaId));
+    const enabledPersonaIds = new Set(
+      personas
+        .filter((persona) => persona.enabled)
+        .map((persona) => persona.id),
+    );
+    const enabledQueries = queries.filter(
+      (query) => query.enabled && enabledPersonaIds.has(query.personaId),
+    );
     const projected = this.selectRunnableQueriesForProduct(personas, queries);
     const estCompanies = Math.min(
       this.targetCompaniesPerProduct(),
       projected.selected.length * this.estimatedCompaniesPerQuery(),
     );
     const estTier2Calls = Math.round(estCompanies * tier2EscalationRate);
-    const estOpenRouterTokens = projected.selected.length * 400 + estTier2Calls * 100;
+    const estOpenRouterTokens =
+      projected.selected.length * 400 + estTier2Calls * 100;
 
     return {
       id: querySet.id,
@@ -455,7 +530,10 @@ export class ProductProfileService {
     return this.repo.save(row);
   }
 
-  async update(id: string, dto: CreateProductProfileDto): Promise<ProductProfile> {
+  async update(
+    id: string,
+    dto: CreateProductProfileDto,
+  ): Promise<ProductProfile> {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Product profile not found');
     Object.assign(row, {
@@ -528,12 +606,18 @@ export class ProductProfileService {
       mode,
       supplierCompanyName,
     );
-    const byId = new Map(querySets.map((row) => [row.id, row.queries] as const));
+    const byId = new Map(
+      querySets.map((row) => [row.id, row.queries] as const),
+    );
     const generated = personas.map((persona) => {
-      const queries = byId.get(persona.id) ?? { googleMaps: [], openWeb: [], directories: [] };
+      const queries = byId.get(persona.id) ?? {
+        googleSearch: [],
+        openWeb: [],
+        directories: [],
+      };
       return {
         ...persona,
-        googleMaps: queries.googleMaps,
+        googleSearch: queries.googleSearch,
         openWeb: queries.openWeb,
         directories: queries.directories,
       };
@@ -561,19 +645,27 @@ export class ProductProfileService {
       this.queries.find({ where: { querySetId: id } }),
     ]);
 
-    const personaById = new Map(existingPersonas.map((row) => [row.id, row] as const));
-    const queryById = new Map(existingQueries.map((row) => [row.id, row] as const));
+    const personaById = new Map(
+      existingPersonas.map((row) => [row.id, row] as const),
+    );
+    const queryById = new Map(
+      existingQueries.map((row) => [row.id, row] as const),
+    );
 
     const keptPersonaIds = new Set<string>();
     const keptQueryIds = new Set<string>();
 
     for (const [personaIndex, personaPayload] of dto.personas.entries()) {
-      const existing = personaPayload.id ? personaById.get(personaPayload.id) : null;
+      const existing = personaPayload.id
+        ? personaById.get(personaPayload.id)
+        : null;
       const persona = existing
         ? existing
         : this.personas.create({
             querySetId: id,
-            modelPersonaId: personaPayload.modelPersonaId?.trim() || `persona_user_${personaIndex + 1}`,
+            modelPersonaId:
+              personaPayload.modelPersonaId?.trim() ||
+              `persona_user_${personaIndex + 1}`,
             source: personaPayload.source ?? PersonaSource.USER_DEFINED,
           });
 
@@ -589,11 +681,16 @@ export class ProductProfileService {
       const savedPersona = await this.personas.save(persona);
       keptPersonaIds.add(savedPersona.id);
 
-      for (const [queryIndex, queryPayload] of personaPayload.queries.entries()) {
+      for (const [
+        queryIndex,
+        queryPayload,
+      ] of personaPayload.queries.entries()) {
         const text = queryPayload.text.trim();
         if (!text) continue;
 
-        const previous = queryPayload.id ? queryById.get(queryPayload.id) : null;
+        const previous = queryPayload.id
+          ? queryById.get(queryPayload.id)
+          : null;
         const query = previous
           ? previous
           : this.queries.create({
@@ -611,7 +708,10 @@ export class ProductProfileService {
 
         if (queryPayload.source) {
           query.source = queryPayload.source;
-        } else if (previous && previous.text.trim().toLowerCase() !== text.toLowerCase()) {
+        } else if (
+          previous &&
+          previous.text.trim().toLowerCase() !== text.toLowerCase()
+        ) {
           query.source = QuerySourceOrigin.USER_EDITED;
         }
 
@@ -649,22 +749,34 @@ export class ProductProfileService {
       throw new NotFoundException('Query set not found');
     }
 
-    const profile = await this.repo.findOne({ where: { id: querySet.productProfileId } });
+    const profile = await this.repo.findOne({
+      where: { id: querySet.productProfileId },
+    });
     if (!profile) {
       throw new NotFoundException('Product profile not found for query set');
     }
 
     const preserveManual = dto.preserveManualAdditions !== false;
     const [existingPersonas, existingQueries] = await Promise.all([
-      this.personas.find({ where: { querySetId: id }, order: { sortOrder: 'ASC' } }),
-      this.queries.find({ where: { querySetId: id }, order: { sortOrder: 'ASC' } }),
+      this.personas.find({
+        where: { querySetId: id },
+        order: { sortOrder: 'ASC' },
+      }),
+      this.queries.find({
+        where: { querySetId: id },
+        order: { sortOrder: 'ASC' },
+      }),
     ]);
 
     const manualPersonas = preserveManual
-      ? existingPersonas.filter((persona) => persona.source === PersonaSource.USER_DEFINED)
+      ? existingPersonas.filter(
+          (persona) => persona.source === PersonaSource.USER_DEFINED,
+        )
       : [];
     const manualQueries = preserveManual
-      ? existingQueries.filter((query) => query.source !== QuerySourceOrigin.AI_GENERATED)
+      ? existingQueries.filter(
+          (query) => query.source !== QuerySourceOrigin.AI_GENERATED,
+        )
       : [];
 
     const manualPersonaQueries = new Map<string, Query[]>();
@@ -697,16 +809,22 @@ export class ProductProfileService {
           sortOrder: personaIndex,
         }),
       );
-      personaMapByKey.set(this.normalizePersonaKey(savedPersona.modelPersonaId), savedPersona);
-      personaMapByKey.set(this.normalizePersonaKey(savedPersona.name), savedPersona);
+      personaMapByKey.set(
+        this.normalizePersonaKey(savedPersona.modelPersonaId),
+        savedPersona,
+      );
+      personaMapByKey.set(
+        this.normalizePersonaKey(savedPersona.name),
+        savedPersona,
+      );
 
       const seedQueries: Query[] = [
-        ...persona.googleMaps.map((text, index) =>
+        ...persona.googleSearch.map((text, index) =>
           this.queries.create({
             querySetId: id,
             personaId: savedPersona.id,
             text,
-            sourceType: QuerySourceType.GOOGLE_MAPS,
+            sourceType: QuerySourceType.GOOGLE_SEARCH,
             enabled: true,
             source: QuerySourceOrigin.AI_GENERATED,
             scrapeJobId: null,
@@ -775,15 +893,18 @@ export class ProductProfileService {
         }
       }
 
-      for (const persona of existingPersonas.filter((row) => row.source !== PersonaSource.USER_DEFINED)) {
+      for (const persona of existingPersonas.filter(
+        (row) => row.source !== PersonaSource.USER_DEFINED,
+      )) {
         const preserved = (manualPersonaQueries.get(persona.id) ?? []).filter(
           (query) => query.source !== QuerySourceOrigin.AI_GENERATED,
         );
         if (!preserved.length) continue;
 
         const targetPersona =
-          personaMapByKey.get(this.normalizePersonaKey(persona.modelPersonaId)) ??
-          personaMapByKey.get(this.normalizePersonaKey(persona.name));
+          personaMapByKey.get(
+            this.normalizePersonaKey(persona.modelPersonaId),
+          ) ?? personaMapByKey.get(this.normalizePersonaKey(persona.name));
 
         if (!targetPersona) continue;
 
@@ -824,18 +945,24 @@ export class ProductProfileService {
 
     const [personas, queries] = await Promise.all([
       this.personas.find({ where: { querySetId: id } }),
-      this.queries.find({ where: { querySetId: id }, order: { sortOrder: 'ASC' } }),
+      this.queries.find({
+        where: { querySetId: id },
+        order: { sortOrder: 'ASC' },
+      }),
     ]);
 
     const selection = this.selectRunnableQueriesForProduct(personas, queries);
     const runnableQueries = selection.selected;
 
     if (!runnableQueries.length) {
-      throw new BadRequestException('No enabled queries are available to start scraping');
+      throw new BadRequestException(
+        'No enabled queries are available to start scraping',
+      );
     }
 
     const jobs = [];
-    const failures: Array<{ queryId: string; query: string; reason: string }> = [];
+    const failures: Array<{ queryId: string; query: string; reason: string }> =
+      [];
     for (const query of runnableQueries) {
       try {
         const job = await this.scrapeJobs.create({
@@ -855,7 +982,8 @@ export class ProductProfileService {
 
     if (!jobs.length) {
       throw new BadRequestException(
-        failures[0]?.reason || 'No enabled queries could be queued due to source restrictions.',
+        failures[0]?.reason ||
+          'No enabled queries could be queued due to source restrictions.',
       );
     }
 
@@ -883,10 +1011,14 @@ export class ProductProfileService {
   }
 
   async generateAndSearch(dto: GenerateLeadsDto) {
-    const sourceType = dto.sourceType ?? LeadSourceType.GOOGLE_MAPS;
+    const sourceType = dto.sourceType ?? LeadSourceType.GOOGLE_SEARCH;
     const maxQueries = dto.maxQueries ?? 4;
     const targetRegion = dto.targetRegion?.trim() || 'Ontario, Canada';
-    const targeting = await this.ai.suggestTargeting(dto.productName, maxQueries, targetRegion);
+    const targeting = await this.ai.suggestTargeting(
+      dto.productName,
+      maxQueries,
+      targetRegion,
+    );
 
     const profile = await this.create({
       productName: dto.productName.trim(),

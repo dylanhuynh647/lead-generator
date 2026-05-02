@@ -9,7 +9,10 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { sanitizeLongText, sanitizeShortText } from '../../common/sanitize-input';
+import {
+  sanitizeLongText,
+  sanitizeShortText,
+} from '../../common/sanitize-input';
 
 class PersonaSeedDto {
   @Transform(({ value }) => sanitizeShortText(value, 120))

@@ -3,7 +3,12 @@ import { promises as fs } from 'fs';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
 import { AddressObject, simpleParser } from 'mailparser';
 import { Injectable } from '@nestjs/common';
-import { AdapterFetchInput, AdapterMapInput, EmailSourceAdapter, RawEmailMessage } from './source-adapter.interface';
+import {
+  AdapterFetchInput,
+  AdapterMapInput,
+  EmailSourceAdapter,
+  RawEmailMessage,
+} from './source-adapter.interface';
 import { EmailMapRecord } from '../email-engine.types';
 import { EmailSourceType } from '../../entities/enums';
 
@@ -19,18 +24,34 @@ export class EmlDirectoryAdapter implements EmailSourceAdapter {
     for (const filePath of files) {
       const stat = await fs.stat(filePath);
       const raw = await fs.readFile(filePath, 'utf8');
-      const parsed = await simpleParser(raw, { skipHtmlToText: true, skipTextToHtml: true });
-      const messageId = this.normalizeMessageId(parsed.messageId) ?? this.syntheticMessageId(filePath, stat.mtimeMs);
-      const threadId = this.computeThreadId(parsed.subject ?? '', parsed.references ?? [], parsed.inReplyTo ?? null);
-      const sender = parsed.from?.value?.[0]?.address ?? 'unknown@unknown.local';
+      const parsed = await simpleParser(raw, {
+        skipHtmlToText: true,
+        skipTextToHtml: true,
+      });
+      const messageId =
+        this.normalizeMessageId(parsed.messageId) ??
+        this.syntheticMessageId(filePath, stat.mtimeMs);
+      const threadId = this.computeThreadId(
+        parsed.subject ?? '',
+        parsed.references ?? [],
+        parsed.inReplyTo ?? null,
+      );
+      const sender =
+        parsed.from?.value?.[0]?.address ?? 'unknown@unknown.local';
       const recipients = [
         ...this.toAddressList(parsed.to),
         ...this.toAddressList(parsed.cc),
         ...this.toAddressList(parsed.bcc),
       ];
-      const depth = Array.isArray(parsed.references) ? parsed.references.length : 0;
+      const depth = Array.isArray(parsed.references)
+        ? parsed.references.length
+        : 0;
       const timestamp = parsed.date ?? stat.mtime;
-      const priority = this.priorityScore(timestamp, depth, parsed.subject ?? '');
+      const priority = this.priorityScore(
+        timestamp,
+        depth,
+        parsed.subject ?? '',
+      );
 
       out.push({
         message_id: messageId,
@@ -56,10 +77,19 @@ export class EmlDirectoryAdapter implements EmailSourceAdapter {
     const filePath = String(input.providerMessageKey);
     const stat = await fs.stat(filePath);
     const raw = await fs.readFile(filePath, 'utf8');
-    const parsed = await simpleParser(raw, { skipHtmlToText: true, skipTextToHtml: true });
+    const parsed = await simpleParser(raw, {
+      skipHtmlToText: true,
+      skipTextToHtml: true,
+    });
 
-    const messageId = this.normalizeMessageId(parsed.messageId) ?? this.syntheticMessageId(filePath, stat.mtimeMs);
-    const threadId = this.computeThreadId(parsed.subject ?? '', parsed.references ?? [], parsed.inReplyTo ?? null);
+    const messageId =
+      this.normalizeMessageId(parsed.messageId) ??
+      this.syntheticMessageId(filePath, stat.mtimeMs);
+    const threadId = this.computeThreadId(
+      parsed.subject ?? '',
+      parsed.references ?? [],
+      parsed.inReplyTo ?? null,
+    );
     const sourceRoot = this.resolvePath(input.source.connection.path);
 
     return {
@@ -115,7 +145,9 @@ export class EmlDirectoryAdapter implements EmailSourceAdapter {
   }
 
   private syntheticMessageId(filePath: string, mtimeMs: number): string {
-    const digest = createHash('sha1').update(`${filePath}:${mtimeMs}`).digest('hex');
+    const digest = createHash('sha1')
+      .update(`${filePath}:${mtimeMs}`)
+      .digest('hex');
     return `<eml-${digest}@local>`;
   }
 
@@ -126,19 +158,27 @@ export class EmlDirectoryAdapter implements EmailSourceAdapter {
     return `<${value}>`;
   }
 
-  private computeThreadId(subject: string, references: unknown, inReplyTo: unknown): string {
+  private computeThreadId(
+    subject: string,
+    references: unknown,
+    inReplyTo: unknown,
+  ): string {
     const normalizedSubject = subject
       .toLowerCase()
       .replace(/^(re|fwd?):\s*/gi, '')
       .trim();
 
-    const refs = Array.isArray(references) ? references.map((v) => String(v)) : [];
+    const refs = Array.isArray(references)
+      ? references.map((v) => String(v))
+      : [];
     const base = refs[0] || String(inReplyTo ?? '') || normalizedSubject;
     const digest = createHash('sha1').update(base).digest('hex');
     return `thread_${digest}`;
   }
 
-  private toAddressList(raw: AddressObject | AddressObject[] | undefined): string[] {
+  private toAddressList(
+    raw: AddressObject | AddressObject[] | undefined,
+  ): string[] {
     if (!raw) return [];
     const groups = Array.isArray(raw) ? raw : [raw];
     const out: string[] = [];
@@ -152,9 +192,17 @@ export class EmlDirectoryAdapter implements EmailSourceAdapter {
     return out;
   }
 
-  private priorityScore(timestamp: Date, depth: number, subject: string): number {
-    const recencyBoost = Math.max(0, Math.floor((Date.now() - timestamp.getTime()) / -3_600_000));
-    const importanceBoost = /urgent|meeting|pricing|proposal|intro|follow up/i.test(subject) ? 20 : 0;
+  private priorityScore(
+    timestamp: Date,
+    depth: number,
+    subject: string,
+  ): number {
+    const recencyBoost = Math.max(
+      0,
+      Math.floor((Date.now() - timestamp.getTime()) / -3_600_000),
+    );
+    const importanceBoost =
+      /urgent|meeting|pricing|proposal|intro|follow up/i.test(subject) ? 20 : 0;
     return recencyBoost + Math.min(depth, 10) * 3 + importanceBoost;
   }
 }

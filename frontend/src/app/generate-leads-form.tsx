@@ -9,8 +9,9 @@ import { Card } from "@/components/ui/card";
 import { FieldShell, ModernInput, ModernTextarea } from "@/components/ui/form-controls";
 import { INPUT_LIMITS, getRequiredTextError, sanitizeLongTextInput, sanitizeTextInput } from "@/lib/input-sanitizers";
 import ProgressOverlay from "./progress-overlay";
+import ScrollGuide from "@/components/ScrollGuide";
 
-type QuerySourceType = "googleMaps" | "openWeb" | "directories";
+type QuerySourceType = "openWeb" | "directories";
 type PersonaSource = "ai_generated" | "user_defined";
 type QuerySourceOrigin = "ai_generated" | "user_defined" | "user_edited";
 type QueryQuality = "low" | "neutral" | "high";
@@ -32,7 +33,6 @@ type QueryItem = {
 };
 
 type PersonaQueries = {
-  googleMaps: QueryItem[];
   openWeb: QueryItem[];
   directories: QueryItem[];
 };
@@ -106,17 +106,15 @@ type AiStage = "idle" | "reasoning" | "querying" | "saving" | "done";
 type LeadGenerationStage = "idle" | "preparing" | "enriching" | "queueing";
 type RegenerationStage = "idle" | "saving" | "regenerating" | "syncing";
 
-const SOURCE_ORDER: QuerySourceType[] = ["googleMaps", "openWeb", "directories"];
+const SOURCE_ORDER: QuerySourceType[] = ["openWeb", "directories"];
 const fieldInputClass = "border-white/10 bg-[rgba(3,8,22,0.72)]";
 
 const SOURCE_LABELS: Record<QuerySourceType, string> = {
-  googleMaps: "Google Maps",
   openWeb: "Open Web",
   directories: "Directories",
 };
 
 const SOURCE_ACCENTS: Record<QuerySourceType, string> = {
-  googleMaps: "from-sky-300/22 to-cyan-300/5",
   openWeb: "from-emerald-300/20 to-teal-300/5",
   directories: "from-amber-300/22 to-orange-300/5",
 };
@@ -139,11 +137,10 @@ function SparkIcon() {
   );
 }
 
-function cloneQueries(queries: PersonaQueries): PersonaQueries {
+function cloneQueries(queries: any): PersonaQueries {
   return {
-    googleMaps: queries.googleMaps.map((query) => ({ ...query })),
-    openWeb: queries.openWeb.map((query) => ({ ...query })),
-    directories: queries.directories.map((query) => ({ ...query })),
+    openWeb: (queries.openWeb ?? []).map((query: QueryItem) => ({ ...query })),
+    directories: (queries.directories ?? []).map((query: QueryItem) => ({ ...query })),
   };
 }
 
@@ -155,7 +152,7 @@ function clonePersonas(personas: Persona[]): Persona[] {
 }
 
 function flattenQueries(queries: PersonaQueries): QueryItem[] {
-  return [...queries.googleMaps, ...queries.openWeb, ...queries.directories];
+  return [...(queries.openWeb ?? []), ...(queries.directories ?? [])];
 }
 
 export default function GenerateLeadsForm() {
@@ -484,7 +481,6 @@ export default function GenerateLeadsForm() {
         enabled: true,
         source: "user_defined",
         queries: {
-          googleMaps: [],
           openWeb: [],
           directories: [],
         },
@@ -1054,6 +1050,7 @@ export default function GenerateLeadsForm() {
                 <p className="mt-1 text-xs text-white/50">
                   Review personas and source queries below, then save, regenerate, or start scraping.
                 </p>
+                <ScrollGuide />
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

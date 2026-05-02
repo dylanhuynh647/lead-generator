@@ -1,5 +1,11 @@
 import { Transform } from 'class-transformer';
-import { IsArray, IsUUID, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsArray,
+  IsUUID,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 import { sanitizeLongText } from '../../common/sanitize-input';
 
 export class AddItemsToListDto {

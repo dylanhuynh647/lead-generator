@@ -1,13 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
-// @ts-ignore
-const { default: OpenAI } = require('openai');
-// @ts-ignore
-const Redis = require('ioredis');
+import OpenAI from 'openai';
+import Redis from 'ioredis';
 import { ProductProfile } from '../entities/product-profile.entity';
 import { QuerySourceType } from '../entities/enums';
-import { resolveAiBackupModel, resolveAiBaseUrl, resolveAiModel, resolveOpenRouterApiKey } from './ai.config';
+import {
+  resolveAiBackupModel,
+  resolveAiBaseUrl,
+  resolveAiModel,
+  resolveOpenRouterApiKey,
+} from './ai.config';
 
 export type EnrichmentResult = {
   industry: string;
@@ -79,7 +82,7 @@ export type BuyerPersona = {
 export type PersonaQuerySet = {
   id: string;
   queries: {
-    googleMaps: string[];
+    googleSearch: string[];
     openWeb: string[];
     directories: string[];
   };
@@ -88,7 +91,7 @@ export type PersonaQuerySet = {
 export type QueryGenerationMode = 'standard' | 'extended';
 
 type QueryGenerationConfig = {
-  googleMapsCount: number;
+  googleSearchCount: number;
   openWebCount: number;
   directoriesCount: number;
 };
@@ -102,7 +105,12 @@ type EnrichmentBatchConfig = {
 
 type ProductFamily = 'apparel' | 'software' | 'services' | 'general';
 
-function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(n)));
@@ -133,10 +141,19 @@ export class AiService {
   private readonly redisCachePrefix: string;
   private readonly personaResultCacheTtlMs: number;
   private readonly personaRateLimitCooldownMs: number;
-  private readonly responseCache = new Map<string, { value: string; expiresAt: number }>();
+  private readonly responseCache = new Map<
+    string,
+    { value: string; expiresAt: number }
+  >();
   private readonly inFlightResponses = new Map<string, Promise<string>>();
-  private readonly personaResultCache = new Map<string, { value: BuyerPersona[]; expiresAt: number }>();
-  private readonly inFlightPersonaResults = new Map<string, Promise<BuyerPersona[]>>();
+  private readonly personaResultCache = new Map<
+    string,
+    { value: BuyerPersona[]; expiresAt: number }
+  >();
+  private readonly inFlightPersonaResults = new Map<
+    string,
+    Promise<BuyerPersona[]>
+  >();
   private personaRateLimitOpenUntil = 0;
   private requestLane: Promise<void> = Promise.resolve();
   private nextRequestAt = 0;
@@ -164,18 +181,48 @@ export class AiService {
 
     this.model = resolveAiModel(this.config);
     this.backupModel = resolveAiBackupModel(this.config);
-    this.requestTimeoutMs = clampInt(this.config.get('AI_TIMEOUT_MS'), 45_000, 5_000, 180_000);
-    this.requestMinIntervalMs = clampInt(this.config.get('AI_REQUEST_MIN_INTERVAL_MS'), 3_000, 0, 60_000);
-    this.retryMaxAttempts = clampInt(this.config.get('AI_RETRY_MAX_ATTEMPTS'), 4, 1, 8);
-    this.retryBaseDelayMs = clampInt(this.config.get('AI_RETRY_BASE_DELAY_MS'), 1_500, 100, 30_000);
-    this.retryMaxDelayMs = clampInt(this.config.get('AI_RETRY_MAX_DELAY_MS'), 20_000, 300, 60_000);
+    this.requestTimeoutMs = clampInt(
+      this.config.get('AI_TIMEOUT_MS'),
+      45_000,
+      5_000,
+      180_000,
+    );
+    this.requestMinIntervalMs = clampInt(
+      this.config.get('AI_REQUEST_MIN_INTERVAL_MS'),
+      3_000,
+      0,
+      60_000,
+    );
+    this.retryMaxAttempts = clampInt(
+      this.config.get('AI_RETRY_MAX_ATTEMPTS'),
+      4,
+      1,
+      8,
+    );
+    this.retryBaseDelayMs = clampInt(
+      this.config.get('AI_RETRY_BASE_DELAY_MS'),
+      1_500,
+      100,
+      30_000,
+    );
+    this.retryMaxDelayMs = clampInt(
+      this.config.get('AI_RETRY_MAX_DELAY_MS'),
+      20_000,
+      300,
+      60_000,
+    );
     this.personaTimeoutMs = clampInt(
       this.config.get('AI_PERSONA_TIMEOUT_MS'),
       12_000,
       3_000,
       this.requestTimeoutMs,
     );
-    this.personaRetryMaxAttempts = clampInt(this.config.get('AI_PERSONA_RETRY_MAX_ATTEMPTS'), 2, 1, 4);
+    this.personaRetryMaxAttempts = clampInt(
+      this.config.get('AI_PERSONA_RETRY_MAX_ATTEMPTS'),
+      2,
+      1,
+      4,
+    );
     this.queryTimeoutMs = clampInt(
       this.config.get('AI_QUERY_TIMEOUT_MS'),
       15_000,
@@ -188,11 +235,31 @@ export class AiService {
       1,
       5,
     );
-    this.textMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_TEXT'), 256, 64, 1024);
-    this.systemMaxTokens = clampInt(this.config.get('AI_MAX_TOKENS_SYSTEM'), 512, 128, 2048);
+    this.textMaxTokens = clampInt(
+      this.config.get('AI_MAX_TOKENS_TEXT'),
+      256,
+      64,
+      1024,
+    );
+    this.systemMaxTokens = clampInt(
+      this.config.get('AI_MAX_TOKENS_SYSTEM'),
+      512,
+      128,
+      2048,
+    );
     this.enrichmentBatchConfig = {
-      batchSize: clampInt(this.config.get('AI_ENRICHMENT_BATCH_SIZE'), 6, 1, 50),
-      maxContextChars: clampInt(this.config.get('AI_ENRICHMENT_MAX_CONTEXT_CHARS'), 900, 120, 4_000),
+      batchSize: clampInt(
+        this.config.get('AI_ENRICHMENT_BATCH_SIZE'),
+        6,
+        1,
+        50,
+      ),
+      maxContextChars: clampInt(
+        this.config.get('AI_ENRICHMENT_MAX_CONTEXT_CHARS'),
+        900,
+        120,
+        4_000,
+      ),
       maxTokens: clampInt(
         this.config.get('AI_ENRICHMENT_MAX_TOKENS'),
         Math.min(this.systemMaxTokens, 900),
@@ -206,26 +273,45 @@ export class AiService {
         this.requestTimeoutMs,
       ),
     };
-    this.responseCacheTtlMs = clampInt(this.config.get('AI_RESPONSE_CACHE_TTL_MS'), 300_000, 0, 3_600_000);
-    this.responseCacheMaxEntries = clampInt(this.config.get('AI_RESPONSE_CACHE_MAX_ENTRIES'), 200, 10, 5_000);
-    this.personaResultCacheTtlMs = clampInt(this.config.get('AI_PERSONA_CACHE_TTL_MS'), 900_000, 0, 86_400_000);
+    this.responseCacheTtlMs = clampInt(
+      this.config.get('AI_RESPONSE_CACHE_TTL_MS'),
+      300_000,
+      0,
+      3_600_000,
+    );
+    this.responseCacheMaxEntries = clampInt(
+      this.config.get('AI_RESPONSE_CACHE_MAX_ENTRIES'),
+      200,
+      10,
+      5_000,
+    );
+    this.personaResultCacheTtlMs = clampInt(
+      this.config.get('AI_PERSONA_CACHE_TTL_MS'),
+      900_000,
+      0,
+      86_400_000,
+    );
     this.personaRateLimitCooldownMs = clampInt(
       this.config.get('AI_PERSONA_RATE_LIMIT_COOLDOWN_MS'),
       60_000,
       5_000,
       600_000,
     );
-    this.redisCacheEnabled = String(this.config.get('AI_CACHE_REDIS_ENABLED') ?? 'true') !== 'false';
+    this.redisCacheEnabled =
+      String(this.config.get('AI_CACHE_REDIS_ENABLED') ?? 'true') !== 'false';
     this.redisCachePrefix =
-      String(this.config.get('AI_CACHE_REDIS_PREFIX') ?? 'ai:cache:v1').trim() || 'ai:cache:v1';
+      String(
+        this.config.get('AI_CACHE_REDIS_PREFIX') ?? 'ai:cache:v1',
+      ).trim() || 'ai:cache:v1';
     const redisUrl = String(this.config.get('REDIS_URL') ?? '').trim();
-    this.redis = this.redisCacheEnabled && redisUrl
-      ? new Redis(redisUrl, {
-          maxRetriesPerRequest: 1,
-          enableReadyCheck: false,
-          lazyConnect: true,
-        })
-      : null;
+    this.redis =
+      this.redisCacheEnabled && redisUrl
+        ? new Redis(redisUrl, {
+            maxRetriesPerRequest: 1,
+            enableReadyCheck: false,
+            lazyConnect: true,
+          })
+        : null;
     this.client = key
       ? new OpenAI({
           apiKey: key,
@@ -287,7 +373,9 @@ export class AiService {
   private setCachedResponseMemoryOnly(key: string, value: string): void {
     if (this.responseCacheTtlMs <= 0) return;
     while (this.responseCache.size >= this.responseCacheMaxEntries) {
-      const oldestKey = this.responseCache.keys().next().value as string | undefined;
+      const oldestKey = this.responseCache.keys().next().value as
+        | string
+        | undefined;
       if (!oldestKey) break;
       this.responseCache.delete(oldestKey);
     }
@@ -304,7 +392,12 @@ export class AiService {
     if (!this.redis || this.responseCacheTtlMs <= 0) return;
 
     try {
-      await this.redis.set(this.redisKey(key), value, 'PX', this.responseCacheTtlMs);
+      await this.redis.set(
+        this.redisKey(key),
+        value,
+        'PX',
+        this.responseCacheTtlMs,
+      );
       this.stats.cacheWriteRedis += 1;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -358,7 +451,9 @@ export class AiService {
     if (status === 429) return true;
     if (status != null && status >= 500) return true;
 
-    const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    const message = (
+      err instanceof Error ? err.message : String(err)
+    ).toLowerCase();
     return (
       message.includes('rate limit') ||
       message.includes('429') ||
@@ -394,7 +489,10 @@ export class AiService {
 
         this.stats.retriesAttempted += 1;
         const jitter = Math.floor(Math.random() * 120);
-        const delay = Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** (attempt - 1) + jitter);
+        const delay = Math.min(
+          this.retryMaxDelayMs,
+          this.retryBaseDelayMs * 2 ** (attempt - 1) + jitter,
+        );
         const message = err instanceof Error ? err.message : String(err);
         this.logger.warn(
           `AI request retry ${attempt}/${maxAttempts} for ${context} after ${delay}ms (${message})`,
@@ -460,10 +558,7 @@ export class AiService {
   }
 
   private normalizePersonaCacheValue(value: string): string {
-    return value
-      .toLowerCase()
-      .replace(/\s+/g, ' ')
-      .trim();
+    return value.toLowerCase().replace(/\s+/g, ' ').trim();
   }
 
   private buildPersonaCacheKey(
@@ -495,7 +590,11 @@ export class AiService {
     return this.clonePersonas(cached.value);
   }
 
-  private setCachedPersonas(key: string, personas: BuyerPersona[], ttlMs = this.personaResultCacheTtlMs): void {
+  private setCachedPersonas(
+    key: string,
+    personas: BuyerPersona[],
+    ttlMs = this.personaResultCacheTtlMs,
+  ): void {
     if (ttlMs <= 0) return;
     this.personaResultCache.set(key, {
       value: this.clonePersonas(personas),
@@ -544,7 +643,11 @@ export class AiService {
     throw new Error('Unexpected response format from AI provider');
   }
 
-  private withTimeout<T>(promise: Promise<T>, ms: number, context: string): Promise<T> {
+  private withTimeout<T>(
+    promise: Promise<T>,
+    ms: number,
+    context: string,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(new Error(`${context} timed out after ${ms}ms`));
@@ -573,7 +676,13 @@ export class AiService {
       throw new Error('AI provider is not configured');
     }
 
-    const models = Array.from(new Set([this.model, this.backupModel].filter((m) => String(m).trim().length > 0)));
+    const models = Array.from(
+      new Set(
+        [this.model, this.backupModel].filter(
+          (m) => String(m).trim().length > 0,
+        ),
+      ),
+    );
     let lastError: unknown = null;
 
     for (const [index, model] of models.entries()) {
@@ -582,7 +691,9 @@ export class AiService {
           `${context}_${model}`,
           () =>
             this.withTimeout(
-              this.client.chat.completions.create(this.buildCompletionRequest(messages, maxTokens, model)),
+              this.client.chat.completions.create(
+                this.buildCompletionRequest(messages, maxTokens, model),
+              ),
               timeoutMs,
               `${context}_${model}`,
             ),
@@ -592,7 +703,9 @@ export class AiService {
         lastError = err;
         if (index < models.length - 1) {
           const message = err instanceof Error ? err.message : String(err);
-          this.logger.warn(`AI request failed on model ${model}; retrying backup model (${message})`);
+          this.logger.warn(
+            `AI request failed on model ${model}; retrying backup model (${message})`,
+          );
         }
       }
     }
@@ -679,10 +792,18 @@ export class AiService {
 
   private detectProductFamily(productName: string): ProductFamily {
     const lc = productName.toLowerCase();
-    if (/(t-?shirt|tee|shirt|button[- ]?up|blouse|hoodie|jacket|sweater|apparel|clothing|garment|textile|fabric|uniform|fashion)/i.test(lc)) {
+    if (
+      /(t-?shirt|tee|shirt|button[- ]?up|blouse|hoodie|jacket|sweater|apparel|clothing|garment|textile|fabric|uniform|fashion)/i.test(
+        lc,
+      )
+    ) {
       return 'apparel';
     }
-    if (/(software|saas|platform|app|crm|crm|crm|ai|tool|dashboard|automation|api|system)/i.test(lc)) {
+    if (
+      /(software|saas|platform|app|crm|crm|crm|ai|tool|dashboard|automation|api|system)/i.test(
+        lc,
+      )
+    ) {
       return 'software';
     }
     if (/(service|consulting|agency|studio|firm|group|solutions?)/i.test(lc)) {
@@ -696,7 +817,11 @@ export class AiService {
     if (family !== 'apparel') return null;
 
     const clean = productName.trim();
-    const categories = ['Basic Apparel', 'Value Clothing', 'Private Label Apparel'];
+    const categories = [
+      'Basic Apparel',
+      'Value Clothing',
+      'Private Label Apparel',
+    ];
     const industries = [
       'mass market clothing retailers',
       'discount apparel chains',
@@ -744,42 +869,63 @@ export class AiService {
   }
 
   private hasApparelSignal(values: string[]): boolean {
-    return values.some((v) => /(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail|wholesale)/i.test(v));
+    return values.some((v) =>
+      /(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail|wholesale)/i.test(
+        v,
+      ),
+    );
   }
 
   private hasSoftwareFinanceSignal(values: string[]): boolean {
-    return values.some((v) => /(software|saas|tech|finance|fintech|accounting|bank|insurance|platform|ai|automation|crm|it services)/i.test(v));
+    return values.some((v) =>
+      /(software|saas|tech|finance|fintech|accounting|bank|insurance|platform|ai|automation|crm|it services)/i.test(
+        v,
+      ),
+    );
   }
 
   private countMatches(text: string, values: string[]): number {
     return values.reduce((count, raw) => {
-      const value = String(raw ?? '').trim().toLowerCase();
+      const value = String(raw ?? '')
+        .trim()
+        .toLowerCase();
       if (!value) return count;
       return text.includes(value) ? count + 1 : count;
     }, 0);
   }
 
   private scoreFit(
-    raw: { companyName: string; descriptionSnippet?: string; location?: string },
+    raw: {
+      companyName: string;
+      descriptionSnippet?: string;
+      location?: string;
+    },
     profile: ProductProfile,
   ): number {
     const family = this.detectProductFamily(profile.productName);
-    const text = [raw.companyName, raw.descriptionSnippet ?? '', raw.location ?? '']
+    const text = [
+      raw.companyName,
+      raw.descriptionSnippet ?? '',
+      raw.location ?? '',
+    ]
       .join(' ')
       .toLowerCase();
 
     const keywordHits = this.countMatches(text, profile.fitKeywords);
     const industryHits = this.countMatches(text, profile.targetIndustries);
     const regionHits = this.countMatches(text, profile.targetRegions);
-    const businessIntent = /\b(wholesale|bulk|distributor(s)?|reseller(s)?|supplier(s)?|procurement|purchasing|b2b|trade|dealer(s)?)\b/i.test(
-      text,
-    );
-    const apparelSignal = /\b(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail)\b/i.test(
-      text,
-    );
-    const softwareFinanceSignal = /\b(software|saas|tech|fintech|finance|accounting|bank|insurance|crm|it services|platform|automation|ai)\b/i.test(
-      text,
-    );
+    const businessIntent =
+      /\b(wholesale|bulk|distributor(s)?|reseller(s)?|supplier(s)?|procurement|purchasing|b2b|trade|dealer(s)?)\b/i.test(
+        text,
+      );
+    const apparelSignal =
+      /\b(apparel|clothing|garment|fashion|shirt|t-?shirt|tee|uniform|textile|fabric|boutique|retail)\b/i.test(
+        text,
+      );
+    const softwareFinanceSignal =
+      /\b(software|saas|tech|fintech|finance|accounting|bank|insurance|crm|it services|platform|automation|ai)\b/i.test(
+        text,
+      );
 
     let heuristicScore = 0;
     heuristicScore += Math.min(keywordHits, 3) * 18;
@@ -840,7 +986,10 @@ export class AiService {
     if (normalizedQuotes !== noTrailingComma) attempts.push(normalizedQuotes);
 
     // Quote unquoted object keys when model emits JS-like objects.
-    const quotedKeys = normalizedQuotes.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
+    const quotedKeys = normalizedQuotes.replace(
+      /([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g,
+      '$1"$2"$3',
+    );
     if (quotedKeys !== normalizedQuotes) attempts.push(quotedKeys);
 
     // Convert single-quoted JSON-ish strings to valid JSON strings.
@@ -877,7 +1026,11 @@ export class AiService {
     );
   }
 
-  private keywordFallback(productName: string, maxQueries: number, preferredRegion?: string): TargetingSuggestion {
+  private keywordFallback(
+    productName: string,
+    maxQueries: number,
+    preferredRegion?: string,
+  ): TargetingSuggestion {
     const clean = productName.trim();
     const apparelFallback = this.familyFallback(clean);
     if (apparelFallback) {
@@ -910,12 +1063,27 @@ export class AiService {
         'human resources services',
         'enterprise software',
       );
-      add(keywords, 'talent acquisition', 'candidate screening', 'ATS workflow');
+      add(
+        keywords,
+        'talent acquisition',
+        'candidate screening',
+        'ATS workflow',
+      );
     }
     if (/(sales|crm|pipeline|outbound|lead)/i.test(lc)) {
       add(categories, 'Sales Tech', 'CRM');
-      add(industries, 'professional services', 'software and IT services', 'marketing and advertising');
-      add(keywords, 'pipeline management', 'sales operations', 'lead generation');
+      add(
+        industries,
+        'professional services',
+        'software and IT services',
+        'marketing and advertising',
+      );
+      add(
+        keywords,
+        'pipeline management',
+        'sales operations',
+        'lead generation',
+      );
     }
     if (/(fintech|payment|invoice|accounting|bookkeep|billing)/i.test(lc)) {
       add(categories, 'Fintech', 'Accounting Software');
@@ -924,23 +1092,53 @@ export class AiService {
     }
     if (/(health|clinic|medical|ehr|patient)/i.test(lc)) {
       add(categories, 'HealthTech', 'Clinical Operations Software');
-      add(industries, 'healthcare providers', 'medical practices', 'hospital systems');
-      add(keywords, 'care operations', 'patient workflow', 'clinical efficiency');
+      add(
+        industries,
+        'healthcare providers',
+        'medical practices',
+        'hospital systems',
+      );
+      add(
+        keywords,
+        'care operations',
+        'patient workflow',
+        'clinical efficiency',
+      );
     }
     if (/(education|edtech|school|student|learning|lms)/i.test(lc)) {
       add(categories, 'EdTech', 'Learning Platform');
-      add(industries, 'higher education', 'K-12 education', 'training services');
-      add(keywords, 'learning management', 'student engagement', 'course delivery');
+      add(
+        industries,
+        'higher education',
+        'K-12 education',
+        'training services',
+      );
+      add(
+        keywords,
+        'learning management',
+        'student engagement',
+        'course delivery',
+      );
     }
     if (/(logistics|supply chain|warehouse|fleet|shipping)/i.test(lc)) {
       add(categories, 'Supply Chain Software', 'Logistics Tech');
-      add(industries, 'transportation and logistics', 'warehousing', 'manufacturing');
+      add(
+        industries,
+        'transportation and logistics',
+        'warehousing',
+        'manufacturing',
+      );
       add(keywords, 'route optimization', 'inventory flow', 'fleet operations');
     }
 
     if (industries.length === 0) {
       add(categories, 'B2B SaaS');
-      add(industries, 'professional services', 'software and IT services', 'mid-market businesses');
+      add(
+        industries,
+        'professional services',
+        'software and IT services',
+        'mid-market businesses',
+      );
       add(keywords, 'operations', 'workflow automation');
     }
 
@@ -987,7 +1185,9 @@ export class AiService {
     const region = preferredRegion?.trim() || '';
     const regionEscaped = region.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const hasRegion = (q: string): boolean =>
-      !region || new RegExp(`\\b${regionEscaped}\\b`, 'i').test(q) || q.toLowerCase().includes(region.toLowerCase());
+      !region ||
+      new RegExp(`\\b${regionEscaped}\\b`, 'i').test(q) ||
+      q.toLowerCase().includes(region.toLowerCase());
     const withRegion = (q: string): string => {
       const v = q.trim();
       if (!v) return v;
@@ -1010,7 +1210,8 @@ export class AiService {
       if (out.length >= target) break;
       const v = q.trim();
       if (!v) continue;
-      if (out.some((existing) => existing.toLowerCase() === v.toLowerCase())) continue;
+      if (out.some((existing) => existing.toLowerCase() === v.toLowerCase()))
+        continue;
       out.push(v);
     }
 
@@ -1018,7 +1219,10 @@ export class AiService {
   }
 
   private normalizePersonaId(rawId: string, index: number): string {
-    const normalized = rawId.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const normalized = rawId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '');
     if (/^persona_\d+$/.test(normalized)) {
       const suffix = normalized.split('_')[1] ?? String(index + 1);
       return `persona_${suffix.padStart(3, '0')}`;
@@ -1047,10 +1251,22 @@ export class AiService {
     return out;
   }
 
-  private inferCategoryContext(productName: string, productCategory: string): string {
+  private inferCategoryContext(
+    productName: string,
+    productCategory: string,
+  ): string {
     const cleanCategory = productCategory.trim();
     const categoryWords = this.toCleanWords(cleanCategory).filter(
-      (word) => !['general', 'other', 'misc', 'miscellaneous', 'unknown', 'default', 'product'].includes(word),
+      (word) =>
+        ![
+          'general',
+          'other',
+          'misc',
+          'miscellaneous',
+          'unknown',
+          'default',
+          'product',
+        ].includes(word),
     );
     if (categoryWords.length >= 2) {
       return categoryWords.slice(0, 3).join(' ');
@@ -1060,10 +1276,14 @@ export class AiService {
       (word) => !['model', 'series', 'edition', 'new'].includes(word),
     );
     if (categoryWords.length === 1 && productWords.length > 0) {
-      return this.dedupeWords([categoryWords[0], ...productWords.slice(0, 2)]).slice(0, 3).join(' ');
+      return this.dedupeWords([categoryWords[0], ...productWords.slice(0, 2)])
+        .slice(0, 3)
+        .join(' ');
     }
 
-    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+    const family = this.detectProductFamily(
+      `${productName} ${productCategory}`,
+    );
     const anchor = productWords.slice(0, 2).join(' ').trim();
     if (family === 'software') {
       return `${anchor || 'business'} software solutions`;
@@ -1081,14 +1301,29 @@ export class AiService {
     return cleanCategory || productName.trim() || 'b2b products';
   }
 
-  private extractCategoryAnchor(productName: string, productCategory: string): string {
-    const fromCategory = this.toCleanWords(productCategory)
-      .filter((w) => !['basic', 'general', 'other', 'misc', 'miscellaneous'].includes(w));
+  private extractCategoryAnchor(
+    productName: string,
+    productCategory: string,
+  ): string {
+    const fromCategory = this.toCleanWords(productCategory).filter(
+      (w) =>
+        !['basic', 'general', 'other', 'misc', 'miscellaneous'].includes(w),
+    );
     if (fromCategory.length >= 1) {
       return fromCategory.slice(0, 2).join(' ');
     }
     const fromProduct = this.toCleanWords(productName).filter(
-      (w) => !['mens', 'womens', 'women', 'men', 'button', 'down', 'pack', 'size'].includes(w),
+      (w) =>
+        ![
+          'mens',
+          'womens',
+          'women',
+          'men',
+          'button',
+          'down',
+          'pack',
+          'size',
+        ].includes(w),
     );
     return fromProduct.slice(0, 2).join(' ') || 'business';
   }
@@ -1097,7 +1332,10 @@ export class AiService {
     return words.some((w) => text.includes(w));
   }
 
-  private isUniformOrWorkwearProduct(productName: string, productCategory: string): boolean {
+  private isUniformOrWorkwearProduct(
+    productName: string,
+    productCategory: string,
+  ): boolean {
     const text = `${productName} ${productCategory}`.toLowerCase();
     return /(uniform|workwear|industrial|safety|hospitality uniform|corporate apparel|dress shirt|formalwear|formal wear)/i.test(
       text,
@@ -1108,14 +1346,23 @@ export class AiService {
     const v = value.trim().toLowerCase();
     if (!v) return true;
     if (v.length < 6) return true;
-    return /^(buyers?|business(es)?|companies|customers?|procurement|purchasing|retail|wholesale)$/i.test(v);
+    return /^(buyers?|business(es)?|companies|customers?|procurement|purchasing|retail|wholesale)$/i.test(
+      v,
+    );
   }
 
-  private mergeAiWithFallback(primary: string[], fallback: string[], max: number): string[] {
+  private mergeAiWithFallback(
+    primary: string[],
+    fallback: string[],
+    max: number,
+  ): string[] {
     const normalizedPrimary = this.normalize(primary, max);
     if (normalizedPrimary.length >= max) return normalizedPrimary.slice(0, max);
     const normalizedFallback = this.normalize(fallback, max);
-    return this.normalize([...normalizedPrimary, ...normalizedFallback], max).slice(0, max);
+    return this.normalize(
+      [...normalizedPrimary, ...normalizedFallback],
+      max,
+    ).slice(0, max);
   }
 
   private refineBusinessType(
@@ -1123,8 +1370,11 @@ export class AiService {
     productName: string,
     productCategory: string,
   ): string {
-    const family = this.detectProductFamily(`${productName} ${productCategory}`);
-    const combined = `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
+    const family = this.detectProductFamily(
+      `${productName} ${productCategory}`,
+    );
+    const combined =
+      `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
     const existing = persona.businessType.trim().toLowerCase();
     const anchor = this.extractCategoryAnchor(productName, productCategory);
 
@@ -1133,14 +1383,24 @@ export class AiService {
         return existing;
       }
 
-      const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
-      if (this.containsAny(combined, ['uniform', 'corporate'])) return 'corporate uniform distributors';
-      if (this.containsAny(combined, ['hospitality', 'hotel', 'restaurant'])) return 'hospitality uniform suppliers';
-      if (this.containsAny(combined, ['workwear', 'industrial', 'staffing'])) return 'workwear distributors';
-      if (this.containsAny(combined, ['private label', 'label', 'brand'])) return 'private label apparel buyers';
-      if (this.containsAny(combined, ['institution', 'school', 'government'])) return 'institutional uniform procurement programs';
-      if (this.containsAny(combined, ['retail', 'discount', 'value'])) return 'value apparel retail buyers';
-      if (this.containsAny(combined, ['import', 'export', 'trade'])) return 'apparel import export traders';
+      const workwearProduct = this.isUniformOrWorkwearProduct(
+        productName,
+        productCategory,
+      );
+      if (this.containsAny(combined, ['uniform', 'corporate']))
+        return 'corporate uniform distributors';
+      if (this.containsAny(combined, ['hospitality', 'hotel', 'restaurant']))
+        return 'hospitality uniform suppliers';
+      if (this.containsAny(combined, ['workwear', 'industrial', 'staffing']))
+        return 'workwear distributors';
+      if (this.containsAny(combined, ['private label', 'label', 'brand']))
+        return 'private label apparel buyers';
+      if (this.containsAny(combined, ['institution', 'school', 'government']))
+        return 'institutional uniform procurement programs';
+      if (this.containsAny(combined, ['retail', 'discount', 'value']))
+        return 'value apparel retail buyers';
+      if (this.containsAny(combined, ['import', 'export', 'trade']))
+        return 'apparel import export traders';
       if (!workwearProduct) return `${anchor} casual apparel distributors`;
       return `${anchor} apparel distributors`;
     }
@@ -1149,11 +1409,18 @@ export class AiService {
       if (!this.isGenericBusinessType(existing)) {
         return existing;
       }
-      if (this.containsAny(combined, ['reseller', 'partner', 'channel'])) return 'software resellers and channel partners';
-      if (this.containsAny(combined, ['consult', 'integrator', 'implementation'])) return 'systems integrators and implementation consultancies';
-      if (this.containsAny(combined, ['it', 'managed', 'msp'])) return 'managed service providers and it services firms';
-      if (this.containsAny(combined, ['enterprise', 'procurement', 'buyer'])) return 'enterprise software procurement teams';
-      if (this.containsAny(combined, ['outsource', 'operations', 'service'])) return 'outsourced operations service providers';
+      if (this.containsAny(combined, ['reseller', 'partner', 'channel']))
+        return 'software resellers and channel partners';
+      if (
+        this.containsAny(combined, ['consult', 'integrator', 'implementation'])
+      )
+        return 'systems integrators and implementation consultancies';
+      if (this.containsAny(combined, ['it', 'managed', 'msp']))
+        return 'managed service providers and it services firms';
+      if (this.containsAny(combined, ['enterprise', 'procurement', 'buyer']))
+        return 'enterprise software procurement teams';
+      if (this.containsAny(combined, ['outsource', 'operations', 'service']))
+        return 'outsourced operations service providers';
       if (/(software|saas|platform|technology|it services)/i.test(existing)) {
         return existing;
       }
@@ -1164,31 +1431,48 @@ export class AiService {
       if (!this.isGenericBusinessType(existing)) {
         return existing;
       }
-      if (this.containsAny(combined, ['agency', 'consult'])) return `${anchor} consulting buyers`;
-      if (this.containsAny(combined, ['enterprise', 'procurement'])) return `${anchor} enterprise procurement teams`;
-      if (this.containsAny(combined, ['reseller', 'partner'])) return `${anchor} reseller partners`;
+      if (this.containsAny(combined, ['agency', 'consult']))
+        return `${anchor} consulting buyers`;
+      if (this.containsAny(combined, ['enterprise', 'procurement']))
+        return `${anchor} enterprise procurement teams`;
+      if (this.containsAny(combined, ['reseller', 'partner']))
+        return `${anchor} reseller partners`;
       if (/(services|consulting|agency|outsourcing)/i.test(existing)) {
         return existing;
       }
       return `${anchor} service procurement teams`;
     }
 
-    if (this.containsAny(combined, ['import', 'export', 'trade'])) return `${anchor} import export traders`;
-    if (this.containsAny(combined, ['private label', 'label', 'brand'])) return `${anchor} private label buyers`;
-    if (this.containsAny(combined, ['institution', 'school', 'government'])) return `${anchor} institutional procurement programs`;
-    if (this.containsAny(combined, ['retail', 'store', 'chain'])) return `${anchor} retail buyers`;
-    if (this.containsAny(combined, ['distributor', 'distribution'])) return `${anchor} distributors`;
-    if (this.containsAny(combined, ['wholesale', 'wholesaler'])) return `${anchor} wholesalers`;
+    if (this.containsAny(combined, ['import', 'export', 'trade']))
+      return `${anchor} import export traders`;
+    if (this.containsAny(combined, ['private label', 'label', 'brand']))
+      return `${anchor} private label buyers`;
+    if (this.containsAny(combined, ['institution', 'school', 'government']))
+      return `${anchor} institutional procurement programs`;
+    if (this.containsAny(combined, ['retail', 'store', 'chain']))
+      return `${anchor} retail buyers`;
+    if (this.containsAny(combined, ['distributor', 'distribution']))
+      return `${anchor} distributors`;
+    if (this.containsAny(combined, ['wholesale', 'wholesaler']))
+      return `${anchor} wholesalers`;
 
     return `${anchor} distributors`;
   }
 
-  private refinePersonas(personas: BuyerPersona[], productName: string, productCategory: string): BuyerPersona[] {
+  private refinePersonas(
+    personas: BuyerPersona[],
+    productName: string,
+    productCategory: string,
+  ): BuyerPersona[] {
     const seenBusinessTypes = new Set<string>();
     const refined: BuyerPersona[] = [];
 
     for (const [index, persona] of personas.entries()) {
-      const businessType = this.refineBusinessType(persona, productName, productCategory);
+      const businessType = this.refineBusinessType(
+        persona,
+        productName,
+        productCategory,
+      );
       const key = businessType.toLowerCase();
       if (seenBusinessTypes.has(key)) continue;
       seenBusinessTypes.add(key);
@@ -1203,7 +1487,10 @@ export class AiService {
     return refined;
   }
 
-  private categoryAnchorWords(productName: string, productCategory: string): string[] {
+  private categoryAnchorWords(
+    productName: string,
+    productCategory: string,
+  ): string[] {
     const stopWords = new Set([
       'with',
       'and',
@@ -1250,11 +1537,18 @@ export class AiService {
   private looksTemplatedReasoning(reasoning: string): boolean {
     const normalized = reasoning.toLowerCase();
     if (normalized.length < 90) return true;
-    return /(ideal buyer|good fit|high demand|buy in volume|broad demand|many businesses)/i.test(normalized);
+    return /(ideal buyer|good fit|high demand|buy in volume|broad demand|many businesses)/i.test(
+      normalized,
+    );
   }
 
-  private forbiddenDriftTerms(productName: string, productCategory: string): string[] {
-    const family = this.detectProductFamily(`${productName} ${productCategory}`);
+  private forbiddenDriftTerms(
+    productName: string,
+    productCategory: string,
+  ): string[] {
+    const family = this.detectProductFamily(
+      `${productName} ${productCategory}`,
+    );
     if (family !== 'apparel') {
       return [
         'apparel',
@@ -1275,7 +1569,10 @@ export class AiService {
     return [];
   }
 
-  private firstForbiddenDriftTerm(text: string, forbiddenTerms: string[]): string | null {
+  private firstForbiddenDriftTerm(
+    text: string,
+    forbiddenTerms: string[],
+  ): string | null {
     const normalized = text.toLowerCase();
     for (const term of forbiddenTerms) {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1293,10 +1590,15 @@ export class AiService {
   ): { valid: boolean; feedback: string[] } {
     const feedback: string[] = [];
     if (personas.length < 3) {
-      feedback.push('Generate at least 3 distinct personas with non-overlapping buyer channels.');
+      feedback.push(
+        'Generate at least 3 distinct personas with non-overlapping buyer channels.',
+      );
     }
 
-    const forbiddenTerms = this.forbiddenDriftTerms(productName, productCategory);
+    const forbiddenTerms = this.forbiddenDriftTerms(
+      productName,
+      productCategory,
+    );
     const anchors = this.categoryAnchorWords(productName, productCategory);
 
     let anchoredCount = 0;
@@ -1306,7 +1608,8 @@ export class AiService {
     let templatedReasoningCount = 0;
 
     personas.forEach((persona, index) => {
-      const text = `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
+      const text =
+        `${persona.name} ${persona.businessType} ${persona.reasoning}`.toLowerCase();
       const reasoning = persona.reasoning.toLowerCase();
       const driftTerm = this.firstForbiddenDriftTerm(text, forbiddenTerms);
       if (driftTerm) {
@@ -1331,20 +1634,33 @@ export class AiService {
       }
     });
 
-    if (anchors.length > 0 && anchoredCount < Math.max(2, Math.ceil(personas.length / 3))) {
-      feedback.push('Persona business types do not reference enough product/category anchor terms.');
+    if (
+      anchors.length > 0 &&
+      anchoredCount < Math.max(2, Math.ceil(personas.length / 3))
+    ) {
+      feedback.push(
+        'Persona business types do not reference enough product/category anchor terms.',
+      );
     }
     if (genericCount > Math.floor(personas.length / 2)) {
-      feedback.push('Too many personas have generic businessType labels; make each channel specific.');
+      feedback.push(
+        'Too many personas have generic businessType labels; make each channel specific.',
+      );
     }
     if (wholesaleReasoningCount < Math.max(2, Math.ceil(personas.length / 2))) {
-      feedback.push('Reasoning must include wholesale buying mechanics (MOQ, margin, bulk, resale, reorder cadence).');
+      feedback.push(
+        'Reasoning must include wholesale buying mechanics (MOQ, margin, bulk, resale, reorder cadence).',
+      );
     }
     if (productReasoningCount < Math.max(2, Math.ceil(personas.length / 2))) {
-      feedback.push('Reasoning is too generic; tie each persona to concrete product/category use cases.');
+      feedback.push(
+        'Reasoning is too generic; tie each persona to concrete product/category use cases.',
+      );
     }
     if (templatedReasoningCount > Math.floor(personas.length / 2)) {
-      feedback.push('Reasoning reads templated. Add specific operational triggers and objections per buyer type.');
+      feedback.push(
+        'Reasoning reads templated. Add specific operational triggers and objections per buyer type.',
+      );
     }
 
     return {
@@ -1360,20 +1676,33 @@ export class AiService {
     config: QueryGenerationConfig,
   ): { valid: boolean; feedback: string[] } {
     const feedback: string[] = [];
-    const forbiddenTerms = this.forbiddenDriftTerms(productName, productCategory);
+    const forbiddenTerms = this.forbiddenDriftTerms(
+      productName,
+      productCategory,
+    );
 
     rows.forEach((row, personaIndex) => {
-      if (row.googleMaps.length < config.googleMapsCount) {
-        feedback.push(`Persona ${personaIndex + 1} is missing googleMaps queries.`);
+      if (row.googleSearch.length < config.googleSearchCount) {
+        feedback.push(
+          `Persona ${personaIndex + 1} is missing googleSearch queries.`,
+        );
       }
       if (row.openWeb.length < config.openWebCount) {
-        feedback.push(`Persona ${personaIndex + 1} is missing openWeb queries.`);
+        feedback.push(
+          `Persona ${personaIndex + 1} is missing openWeb queries.`,
+        );
       }
       if (row.directories.length < config.directoriesCount) {
-        feedback.push(`Persona ${personaIndex + 1} is missing directories queries.`);
+        feedback.push(
+          `Persona ${personaIndex + 1} is missing directories queries.`,
+        );
       }
 
-      const allQueries = [...row.googleMaps, ...row.openWeb, ...row.directories];
+      const allQueries = [
+        ...row.googleSearch,
+        ...row.openWeb,
+        ...row.directories,
+      ];
       allQueries.forEach((query, queryIndex) => {
         const driftTerm = this.firstForbiddenDriftTerm(query, forbiddenTerms);
         if (driftTerm) {
@@ -1401,12 +1730,18 @@ export class AiService {
     supplierCompanyName?: string,
   ): BuyerPersona[] {
     const category = this.inferCategoryContext(productName, productCategory);
-    const family = this.detectProductFamily(`${productName} ${productCategory}`);
-    const supplierHint = supplierCompanyName && supplierCompanyName !== 'unknown supplier'
-      ? ` for suppliers like ${supplierCompanyName}`
-      : '';
+    const family = this.detectProductFamily(
+      `${productName} ${productCategory}`,
+    );
+    const supplierHint =
+      supplierCompanyName && supplierCompanyName !== 'unknown supplier'
+        ? ` for suppliers like ${supplierCompanyName}`
+        : '';
     if (family === 'apparel') {
-      const workwearProduct = this.isUniformOrWorkwearProduct(productName, productCategory);
+      const workwearProduct = this.isUniformOrWorkwearProduct(
+        productName,
+        productCategory,
+      );
       if (!workwearProduct) {
         return [
           {
@@ -1465,19 +1800,22 @@ export class AiService {
           id: 'persona_004',
           name: 'Value Retail Buyer',
           businessType: 'discount clothing retailers',
-          reasoning: 'Value-focused chains buy reliable basics in large lots for resale at lower price points.',
+          reasoning:
+            'Value-focused chains buy reliable basics in large lots for resale at lower price points.',
         },
         {
           id: 'persona_005',
           name: 'Institutional Buyer',
           businessType: 'school and government uniform programs',
-          reasoning: 'Institutions run standardized dress requirements and procure apparel through centralized bulk purchasing.',
+          reasoning:
+            'Institutions run standardized dress requirements and procure apparel through centralized bulk purchasing.',
         },
         {
           id: 'persona_006',
           name: 'Private Label Buyer',
           businessType: 'private label apparel buyers',
-          reasoning: 'Private-label programs source base garments in quantity and customize them for brand lines.',
+          reasoning:
+            'Private-label programs source base garments in quantity and customize them for brand lines.',
         },
       ];
     }
@@ -1528,7 +1866,8 @@ export class AiService {
       .replace(/[^a-z0-9\s]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const location = region.split(',')[0]?.trim().toLowerCase() || region.trim().toLowerCase();
+    const location =
+      region.split(',')[0]?.trim().toLowerCase() || region.trim().toLowerCase();
     const locationWords = location.split(/\s+/).filter(Boolean);
     const regionWords = region
       .toLowerCase()
@@ -1540,14 +1879,27 @@ export class AiService {
       .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
       .filter((w) => w.length > 2);
-    const bannedMaps = new Set(['buyer', 'buyers', 'wholesale', 'purchasing', 'procurement', 'bulk']);
+    const bannedMaps = new Set([
+      'buyer',
+      'buyers',
+      'wholesale',
+      'purchasing',
+      'procurement',
+      'bulk',
+    ]);
     const words = clean.split(/\s+/).filter(Boolean);
 
-    if (sourceType === QuerySourceType.GOOGLE_MAPS) {
+    if (sourceType === QuerySourceType.GOOGLE_SEARCH) {
       const kept = words.filter(
-        (w) => !bannedMaps.has(w) && !productWords.includes(w) && !locationWords.includes(w),
+        (w) =>
+          !bannedMaps.has(w) &&
+          !productWords.includes(w) &&
+          !locationWords.includes(w),
       );
-      let queryWords = this.dedupeWords(kept).slice(0, Math.max(1, 5 - Math.max(locationWords.length, 1)));
+      const queryWords = this.dedupeWords(kept).slice(
+        0,
+        Math.max(1, 5 - Math.max(locationWords.length, 1)),
+      );
       while (queryWords.length + Math.max(locationWords.length, 1) < 3) {
         queryWords.push('suppliers');
       }
@@ -1578,9 +1930,14 @@ export class AiService {
       .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
       .filter(Boolean);
-    const directoryWords = this.dedupeWords(words.filter(
-      (w) => !regionAllWords.includes(w) && !locationWords.includes(w) && !productWords.includes(w),
-    ));
+    const directoryWords = this.dedupeWords(
+      words.filter(
+        (w) =>
+          !regionAllWords.includes(w) &&
+          !locationWords.includes(w) &&
+          !productWords.includes(w),
+      ),
+    );
     while (directoryWords.length < 2) {
       directoryWords.push('supplier');
     }
@@ -1599,7 +1956,7 @@ export class AiService {
       .replace(/\s+/g, ' ')
       .trim();
 
-    const googleMaps = [
+    const googleSearch = [
       `${categoryPhrase} ${region}`,
       `${categoryPhrase} companies ${region}`,
       `${categoryPhrase} distributors ${region}`,
@@ -1624,33 +1981,59 @@ export class AiService {
     return {
       id: persona.id,
       queries: {
-        googleMaps: this.normalize(
-          googleMaps.map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
-          config.googleMapsCount,
-        ).slice(0, config.googleMapsCount),
+        googleSearch: this.normalize(
+          googleSearch.map((q) =>
+            this.sanitizeQueryBySource(
+              QuerySourceType.GOOGLE_SEARCH,
+              q,
+              region,
+              persona,
+              productName,
+            ),
+          ),
+          config.googleSearchCount,
+        ).slice(0, config.googleSearchCount),
         openWeb: this.normalize(
-          openWeb.map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
+          openWeb.map((q) =>
+            this.sanitizeQueryBySource(
+              QuerySourceType.OPEN_WEB,
+              q,
+              region,
+              persona,
+              productName,
+            ),
+          ),
           config.openWebCount,
         ).slice(0, config.openWebCount),
         directories: this.normalize(
-          directories.map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
+          directories.map((q) =>
+            this.sanitizeQueryBySource(
+              QuerySourceType.DIRECTORIES,
+              q,
+              region,
+              persona,
+              productName,
+            ),
+          ),
           config.directoriesCount,
         ).slice(0, config.directoriesCount),
       },
     };
   }
 
-  private resolveQueryGenerationConfig(mode: QueryGenerationMode = 'standard'): QueryGenerationConfig {
+  private resolveQueryGenerationConfig(
+    mode: QueryGenerationMode = 'standard',
+  ): QueryGenerationConfig {
     if (mode === 'extended') {
       return {
-        googleMapsCount: 3,
+        googleSearchCount: 3,
         openWebCount: 2,
         directoriesCount: 2,
       };
     }
 
     return {
-      googleMapsCount: 2,
+      googleSearchCount: 2,
       openWebCount: 1,
       directoriesCount: 1,
     };
@@ -1663,9 +2046,13 @@ export class AiService {
     supplierCompanyName?: string,
   ): Promise<BuyerPersona[]> {
     const normalizedProductName = productName.trim();
-    const normalizedProductCategory = this.inferCategoryContext(normalizedProductName, productCategory);
+    const normalizedProductCategory = this.inferCategoryContext(
+      normalizedProductName,
+      productCategory,
+    );
     const normalizedRegion = region.trim();
-    const normalizedSupplierCompanyName = supplierCompanyName?.trim() || 'unknown supplier';
+    const normalizedSupplierCompanyName =
+      supplierCompanyName?.trim() || 'unknown supplier';
     const fallbackRefined = () =>
       this.refinePersonas(
         this.fallbackBuyerPersonas(
@@ -1695,8 +2082,14 @@ export class AiService {
 
     if (this.personaRateLimitOpenUntil > Date.now()) {
       const fallback = fallbackRefined();
-      this.setCachedPersonas(cacheKey, fallback, Math.min(60_000, this.personaRateLimitCooldownMs));
-      this.logger.warn('Persona AI cooldown active after recent rate limit; returning fallback personas.');
+      this.setCachedPersonas(
+        cacheKey,
+        fallback,
+        Math.min(60_000, this.personaRateLimitCooldownMs),
+      );
+      this.logger.warn(
+        'Persona AI cooldown active after recent rate limit; returning fallback personas.',
+      );
       return fallback;
     }
 
@@ -1774,7 +2167,11 @@ Return JSON exactly:
       try {
         let retryGuidance = '';
 
-        for (let attempt = 1; attempt <= this.generationAlignmentMaxAttempts; attempt += 1) {
+        for (
+          let attempt = 1;
+          attempt <= this.generationAlignmentMaxAttempts;
+          attempt += 1
+        ) {
           const text = await this.generateTextWithSystem(
             systemPrompt,
             `${baseUserPrompt}${retryGuidance}`,
@@ -1782,7 +2179,9 @@ Return JSON exactly:
             this.personaTimeoutMs,
             this.personaRetryMaxAttempts,
           );
-          const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+          const parsed = this.parseModelJson<{
+            personas?: Array<Record<string, unknown>>;
+          }>(text);
           const personas = Array.isArray(parsed.personas)
             ? parsed.personas
                 .map((item, index) => {
@@ -1800,7 +2199,11 @@ Return JSON exactly:
                 .filter((item): item is BuyerPersona => !!item)
             : [];
 
-          const refined = this.refinePersonas(personas, normalizedProductName, normalizedProductCategory);
+          const refined = this.refinePersonas(
+            personas,
+            normalizedProductName,
+            normalizedProductCategory,
+          );
           const capped = refined.slice(0, 12);
           const assessment = this.assessPersonaAlignment(
             capped,
@@ -1826,10 +2229,14 @@ Return JSON exactly:
         const message = err instanceof Error ? err.message : String(err);
         const messageLower = message.toLowerCase();
         const status = this.errorStatusCode(err);
-        const rateLimited = status === 429 || messageLower.includes('rate limit') || messageLower.includes('429');
+        const rateLimited =
+          status === 429 ||
+          messageLower.includes('rate limit') ||
+          messageLower.includes('429');
 
         if (rateLimited) {
-          this.personaRateLimitOpenUntil = Date.now() + this.personaRateLimitCooldownMs;
+          this.personaRateLimitOpenUntil =
+            Date.now() + this.personaRateLimitCooldownMs;
           this.logger.warn(
             `Persona AI rate limited; enabling cooldown for ${this.personaRateLimitCooldownMs}ms.`,
           );
@@ -1840,7 +2247,9 @@ Return JSON exactly:
         this.setCachedPersonas(
           cacheKey,
           fallback,
-          rateLimited ? Math.min(60_000, this.personaRateLimitCooldownMs) : 30_000,
+          rateLimited
+            ? Math.min(60_000, this.personaRateLimitCooldownMs)
+            : 30_000,
         );
         return fallback;
       }
@@ -1863,28 +2272,33 @@ Return JSON exactly:
     supplierCompanyName?: string,
   ): Promise<PersonaQuerySet[]> {
     const config = this.resolveQueryGenerationConfig(mode);
-    const normalizedCategory = this.inferCategoryContext(productName, productCategory);
+    const normalizedCategory = this.inferCategoryContext(
+      productName,
+      productCategory,
+    );
     const supplierContext = supplierCompanyName?.trim() || 'unknown supplier';
     if (!personas.length) {
       return [];
     }
 
     if (!this.client) {
-      return personas.map((persona) => this.fallbackQueriesForPersona(persona, productName, region, config));
+      return personas.map((persona) =>
+        this.fallbackQueriesForPersona(persona, productName, region, config),
+      );
     }
 
     const systemPrompt = `You are a search query specialist for B2B lead generation scraping.
 You generate search queries that find real businesses, not buyer intent phrases.
 
 Query rules by source:
-- googleMaps: 3-5 words, "{business category} {location}",
+- googleSearch: 3-5 words, "{business category} {location}",
   never include product name or buyer intent words
 - openWeb: 5-10 words, category plus product type plus location,
   used as a Google search string
 - directories: 2-4 words, industry category only, no location
 
 Query counts:
-- googleMaps: ${config.googleMapsCount} queries
+- googleSearch: ${config.googleSearchCount} queries
 - openWeb: ${config.openWebCount} queries
 - directories: ${config.directoriesCount} queries
 
@@ -1910,7 +2324,7 @@ Return JSON:
     {
       "id": string,
       "queries": {
-        "googleMaps": string[],
+        "googleSearch": string[],
         "openWeb": string[],
         "directories": string[]
       }
@@ -1921,17 +2335,25 @@ Return JSON:
     try {
       let retryGuidance = '';
 
-      for (let attempt = 1; attempt <= this.generationAlignmentMaxAttempts; attempt += 1) {
+      for (
+        let attempt = 1;
+        attempt <= this.generationAlignmentMaxAttempts;
+        attempt += 1
+      ) {
         const text = await this.generateTextWithSystem(
           systemPrompt,
           `${baseUserPrompt}${retryGuidance}`,
           1600,
           this.queryTimeoutMs,
         );
-        const parsed = this.parseModelJson<{ personas?: Array<Record<string, unknown>> }>(text);
+        const parsed = this.parseModelJson<{
+          personas?: Array<Record<string, unknown>>;
+        }>(text);
         const byId = new Map<string, Record<string, unknown>>();
         for (const row of parsed.personas ?? []) {
-          const id = String(row.id ?? '').trim().toLowerCase();
+          const id = String(row.id ?? '')
+            .trim()
+            .toLowerCase();
           if (!id) continue;
           byId.set(id, row);
         }
@@ -1939,37 +2361,82 @@ Return JSON:
         const candidate = personas.map((persona) => {
           const row = byId.get(persona.id.toLowerCase());
           const rawQueries = (row?.queries ?? {}) as Record<string, unknown>;
-          const fallback = this.fallbackQueriesForPersona(persona, productName, region, config);
+          const fallback = this.fallbackQueriesForPersona(
+            persona,
+            productName,
+            region,
+            config,
+          );
 
-          const googleMaps = this.normalize(
-            [
-              ...((Array.isArray(rawQueries.googleMaps) ? rawQueries.googleMaps : []).map(String)),
-            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.GOOGLE_MAPS, q, region, persona, productName)),
-            config.googleMapsCount,
+          const rawGoogle = Array.isArray(rawQueries.googleSearch)
+            ? rawQueries.googleSearch
+            : Array.isArray(rawQueries.googleMaps)
+              ? rawQueries.googleMaps
+              : [];
+
+          const googleSearch = this.normalize(
+            rawGoogle
+              .map(String)
+              .map((q) =>
+                this.sanitizeQueryBySource(
+                  QuerySourceType.GOOGLE_SEARCH,
+                  q,
+                  region,
+                  persona,
+                  productName,
+                ),
+              ),
+            config.googleSearchCount,
           );
 
           const openWeb = this.normalize(
             [
-              ...((Array.isArray(rawQueries.openWeb) ? rawQueries.openWeb : []).map(String)),
-            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.OPEN_WEB, q, region, persona, productName)),
+              ...(Array.isArray(rawQueries.openWeb)
+                ? rawQueries.openWeb
+                : []
+              ).map(String),
+            ].map((q) =>
+              this.sanitizeQueryBySource(
+                QuerySourceType.OPEN_WEB,
+                q,
+                region,
+                persona,
+                productName,
+              ),
+            ),
             config.openWebCount,
           );
 
           const directories = this.normalize(
             [
-              ...((Array.isArray(rawQueries.directories) ? rawQueries.directories : []).map(String)),
-            ].map((q) => this.sanitizeQueryBySource(QuerySourceType.DIRECTORIES, q, region, persona, productName)),
+              ...(Array.isArray(rawQueries.directories)
+                ? rawQueries.directories
+                : []
+              ).map(String),
+            ].map((q) =>
+              this.sanitizeQueryBySource(
+                QuerySourceType.DIRECTORIES,
+                q,
+                region,
+                persona,
+                productName,
+              ),
+            ),
             config.directoriesCount,
           );
 
           return {
             ...persona,
-            googleMaps: this.mergeAiWithFallback(
-              googleMaps,
-              fallback.queries.googleMaps,
-              config.googleMapsCount,
+            googleSearch: this.mergeAiWithFallback(
+              googleSearch,
+              fallback.queries.googleSearch,
+              config.googleSearchCount,
             ),
-            openWeb: this.mergeAiWithFallback(openWeb, fallback.queries.openWeb, config.openWebCount),
+            openWeb: this.mergeAiWithFallback(
+              openWeb,
+              fallback.queries.openWeb,
+              config.openWebCount,
+            ),
             directories: this.mergeAiWithFallback(
               directories,
               fallback.queries.directories,
@@ -1988,7 +2455,7 @@ Return JSON:
           return candidate.map((row) => ({
             id: row.id,
             queries: {
-              googleMaps: row.googleMaps,
+              googleSearch: row.googleSearch,
               openWeb: row.openWeb,
               directories: row.directories,
             },
@@ -2001,11 +2468,15 @@ Return JSON:
         retryGuidance = this.buildRetryGuidance(assessment.feedback);
       }
 
-      throw new Error('Unable to align generated queries with product context after retry loop.');
+      throw new Error(
+        'Unable to align generated queries with product context after retry loop.',
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`AI query generation failed: ${message}`);
-      return personas.map((persona) => this.fallbackQueriesForPersona(persona, productName, region, config));
+      return personas.map((persona) =>
+        this.fallbackQueriesForPersona(persona, productName, region, config),
+      );
     }
   }
 
@@ -2016,7 +2487,12 @@ Return JSON:
     mode: QueryGenerationMode = 'standard',
     supplierCompanyName?: string,
   ): Promise<Array<BuyerPersona & PersonaQuerySet['queries']>> {
-    const personas = await this.reasonBuyerPersonas(productName, productCategory, region, supplierCompanyName);
+    const personas = await this.reasonBuyerPersonas(
+      productName,
+      productCategory,
+      region,
+      supplierCompanyName,
+    );
     const querySets = await this.generateQueriesForPersonas(
       productName,
       productCategory,
@@ -2025,7 +2501,9 @@ Return JSON:
       mode,
       supplierCompanyName,
     );
-    const queryById = new Map(querySets.map((row) => [row.id, row.queries] as const));
+    const queryById = new Map(
+      querySets.map((row) => [row.id, row.queries] as const),
+    );
 
     return personas.map((persona) => {
       const fallback = this.fallbackQueriesForPersona(
@@ -2037,23 +2515,32 @@ Return JSON:
       const queries = queryById.get(persona.id) ?? fallback.queries;
       return {
         ...persona,
-        googleMaps: queries.googleMaps,
+        googleSearch: queries.googleSearch,
         openWeb: queries.openWeb,
         directories: queries.directories,
       };
     });
   }
 
-  private truncateText(value: string | null | undefined, maxChars: number): string {
-    const normalized = String(value ?? '').replace(/\s+/g, ' ').trim();
+  private truncateText(
+    value: string | null | undefined,
+    maxChars: number,
+  ): string {
+    const normalized = String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!normalized) return '';
     if (normalized.length <= maxChars) return normalized;
     return `${normalized.slice(0, Math.max(1, maxChars - 3)).trim()}...`;
   }
 
   private normalizeEnrichmentInput(raw: EnrichmentInput): EnrichmentInput {
-    const companyName = this.truncateText(raw.companyName, 160) || 'Unknown company';
-    const descriptionSnippet = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars);
+    const companyName =
+      this.truncateText(raw.companyName, 160) || 'Unknown company';
+    const descriptionSnippet = this.truncateText(
+      raw.descriptionSnippet,
+      this.enrichmentBatchConfig.maxContextChars,
+    );
     const location = this.truncateText(raw.location, 120);
     const industry = this.truncateText(raw.industry, 120);
     const contactUrl = this.truncateText(raw.contactUrl, 220);
@@ -2116,10 +2603,17 @@ Return JSON:
   private companiesBlockForEnrichment(raws: EnrichmentInput[]): string {
     return raws
       .map((raw, index) => {
-        const context = this.truncateText(raw.descriptionSnippet, this.enrichmentBatchConfig.maxContextChars) || 'none';
+        const context =
+          this.truncateText(
+            raw.descriptionSnippet,
+            this.enrichmentBatchConfig.maxContextChars,
+          ) || 'none';
         const location = this.truncateText(raw.location, 120) || 'unknown';
         const industry = this.truncateText(raw.industry, 120) || 'unknown';
-        const contacts = this.normalize((raw.emails ?? []).map((v) => String(v)), 6);
+        const contacts = this.normalize(
+          (raw.emails ?? []).map((v) => String(v)),
+          6,
+        );
         const contactUrl = this.truncateText(raw.contactUrl, 220) || 'none';
         const salesContactSignals = contacts.filter((email) =>
           /^(sales|partnerships?|bizdev|business|bd|wholesale|distribution|procurement|purchasing|orders?|commercial|hello|info)@/i.test(
@@ -2141,7 +2635,10 @@ Return JSON:
     );
   }
 
-  private fallbackEnrichmentSummary(raw: EnrichmentInput, reason: string): string {
+  private fallbackEnrichmentSummary(
+    raw: EnrichmentInput,
+    reason: string,
+  ): string {
     const context = this.truncateText(raw.descriptionSnippet, 220);
     if (!context) {
       return `${reason} ${raw.companyName} requires manual review.`;
@@ -2176,7 +2673,10 @@ Return JSON:
   ): EnrichmentResult {
     const modelScoreRaw = Number(row.score);
     const hasModelScore = Number.isFinite(modelScoreRaw);
-    const modelScore = Math.min(100, Math.max(0, hasModelScore ? modelScoreRaw : 0));
+    const modelScore = Math.min(
+      100,
+      Math.max(0, hasModelScore ? modelScoreRaw : 0),
+    );
     const heuristicScore = profile ? this.scoreFit(raw, profile) : 0;
     const score = hasModelScore
       ? Math.round(modelScore * 0.8 + heuristicScore * 0.2)
@@ -2189,13 +2689,19 @@ Return JSON:
     if (score < 40 && !poorFitSignals.includes('low_fit_score')) {
       poorFitSignals.push('low_fit_score');
     }
-    if (hasModelScore && heuristicScore >= modelScore + 20 && !poorFitSignals.includes('score_adjusted_by_heuristic')) {
+    if (
+      hasModelScore &&
+      heuristicScore >= modelScore + 20 &&
+      !poorFitSignals.includes('score_adjusted_by_heuristic')
+    ) {
       poorFitSignals.push('score_adjusted_by_heuristic');
     }
 
     return {
       industry: industryRaw || 'unknown',
-      summary: summaryRaw || this.fallbackEnrichmentSummary(raw, 'Model returned limited detail.'),
+      summary:
+        summaryRaw ||
+        this.fallbackEnrichmentSummary(raw, 'Model returned limited detail.'),
       score,
       poorFitSignals,
     };
@@ -2271,7 +2777,9 @@ Return JSON:
         this.enrichmentBatchConfig.timeoutMs,
       );
 
-      const parsed = this.parseModelJson<{ items?: Array<Record<string, unknown>> }>(text);
+      const parsed = this.parseModelJson<{
+        items?: Array<Record<string, unknown>>;
+      }>(text);
       const indexed = new Map<number, Record<string, unknown>>();
       for (const row of parsed.items ?? []) {
         const index = Number(row.index);
@@ -2283,7 +2791,12 @@ Return JSON:
         const row = indexed.get(idx + 1);
         if (!row) {
           this.stats.enrichmentRowsFallback += 1;
-          return this.fallbackEnrichmentResult(raw, profile, 'Enrichment row missing.', 'enrichment_row_missing');
+          return this.fallbackEnrichmentResult(
+            raw,
+            profile,
+            'Enrichment row missing.',
+            'enrichment_row_missing',
+          );
         }
 
         this.stats.enrichmentRowsModelAssisted += 1;
@@ -2298,12 +2811,20 @@ Return JSON:
 
       return raws.map((raw) => {
         this.stats.enrichmentRowsFallback += 1;
-        return this.fallbackEnrichmentResult(raw, profile, 'Enrichment failed: model error.', 'enrichment_error');
+        return this.fallbackEnrichmentResult(
+          raw,
+          profile,
+          'Enrichment failed: model error.',
+          'enrichment_error',
+        );
       });
     }
   }
 
-  async enrichLeadsBatch(raws: EnrichmentInput[], profile: ProductProfile | null): Promise<EnrichmentResult[]> {
+  async enrichLeadsBatch(
+    raws: EnrichmentInput[],
+    profile: ProductProfile | null,
+  ): Promise<EnrichmentResult[]> {
     if (!raws.length) return [];
 
     const normalized = raws.map((raw) => this.normalizeEnrichmentInput(raw));
@@ -2311,7 +2832,12 @@ Return JSON:
     if (!this.client) {
       return normalized.map((raw) => {
         this.stats.enrichmentRowsFallback += 1;
-        return this.fallbackEnrichmentResult(raw, profile, 'Enrichment skipped: configure AI provider.', 'ai_not_configured');
+        return this.fallbackEnrichmentResult(
+          raw,
+          profile,
+          'Enrichment skipped: configure AI provider.',
+          'ai_not_configured',
+        );
       });
     }
 
@@ -2332,27 +2858,55 @@ Return JSON:
     }
 
     if (unique.length < normalized.length) {
-      this.stats.enrichmentRowsDeduplicated += normalized.length - unique.length;
+      this.stats.enrichmentRowsDeduplicated +=
+        normalized.length - unique.length;
     }
 
-    const chunks = this.chunkArray(unique, this.enrichmentBatchConfig.batchSize);
+    const chunks = this.chunkArray(
+      unique,
+      this.enrichmentBatchConfig.batchSize,
+    );
     this.stats.enrichmentBatchesRequested += chunks.length;
 
     const uniqueResults: EnrichmentResult[] = [];
     for (const [i, chunk] of chunks.entries()) {
-      const chunkResults = await this.enrichChunk(chunk, profile, i + 1, chunks.length);
+      const chunkResults = await this.enrichChunk(
+        chunk,
+        profile,
+        i + 1,
+        chunks.length,
+      );
       uniqueResults.push(...chunkResults);
     }
 
     return indexMap.map((idx) => {
       const row = uniqueResults[idx];
-      return row ?? this.fallbackEnrichmentResult(normalized[idx], profile, 'Enrichment failed: no result.', 'enrichment_error');
+      return (
+        row ??
+        this.fallbackEnrichmentResult(
+          normalized[idx],
+          profile,
+          'Enrichment failed: no result.',
+          'enrichment_error',
+        )
+      );
     });
   }
 
-  async enrichLead(raw: EnrichmentInput, profile: ProductProfile | null): Promise<EnrichmentResult> {
+  async enrichLead(
+    raw: EnrichmentInput,
+    profile: ProductProfile | null,
+  ): Promise<EnrichmentResult> {
     const [result] = await this.enrichLeadsBatch([raw], profile);
-    return result ?? this.fallbackEnrichmentResult(this.normalizeEnrichmentInput(raw), profile, 'Enrichment failed: no result.', 'enrichment_error');
+    return (
+      result ??
+      this.fallbackEnrichmentResult(
+        this.normalizeEnrichmentInput(raw),
+        profile,
+        'Enrichment failed: no result.',
+        'enrichment_error',
+      )
+    );
   }
 
   private deriveTemplateFields(lead: EmailDraftInput): {
@@ -2382,7 +2936,11 @@ Return JSON:
   private renderTemplateDraft(
     lead: EmailDraftInput,
     compliance: EmailComplianceProfile,
-    fields: { specificCategory: string; supplierName: string; reasons: [string, string, string] },
+    fields: {
+      specificCategory: string;
+      supplierName: string;
+      reasons: [string, string, string];
+    },
   ): EmailDraftOutput {
     const targetCompany = lead.companyName.trim();
     const productName = lead.productName?.trim() || 'this line';
@@ -2442,7 +3000,13 @@ Return JSON:
   ): Promise<EmailDraftOutput[]> {
     if (!inputs.length) return [];
 
-    const fallback = inputs.map((lead) => this.renderTemplateDraft(lead, compliance, this.deriveTemplateFields(lead)));
+    const fallback = inputs.map((lead) =>
+      this.renderTemplateDraft(
+        lead,
+        compliance,
+        this.deriveTemplateFields(lead),
+      ),
+    );
 
     if (!this.client) {
       return fallback;
@@ -2450,7 +3014,10 @@ Return JSON:
 
     const leadBlock = inputs
       .map((lead, i) => {
-        const context = [lead.summary, lead.industry, lead.location].filter(Boolean).join(' | ') || 'none';
+        const context =
+          [lead.summary, lead.industry, lead.location]
+            .filter(Boolean)
+            .join(' | ') || 'none';
         return `${i + 1}. leadId=${lead.leadId}\n   companyName=${lead.companyName}\n   productName=${lead.productName ?? 'unknown'}\n   recipients=${lead.emails.join(', ') || 'none'}\n   context=${context}`;
       })
       .join('\n');
@@ -2479,7 +3046,9 @@ ${leadBlock}`;
         Math.min(this.systemMaxTokens, Math.max(700, inputs.length * 260)),
         this.queryTimeoutMs,
       );
-      const parsed = this.parseModelJson<{ items?: Array<Record<string, unknown>> }>(text);
+      const parsed = this.parseModelJson<{
+        items?: Array<Record<string, unknown>>;
+      }>(text);
       const byId = new Map<string, Record<string, unknown>>();
       for (const row of parsed.items ?? []) {
         const leadId = String(row.leadId ?? '').trim();
@@ -2490,11 +3059,22 @@ ${leadBlock}`;
       return inputs.map((lead) => {
         const row = byId.get(lead.leadId) ?? {};
         const fallbackFields = this.deriveTemplateFields(lead);
-        const specificCategory = String(row.specificCategory ?? fallbackFields.specificCategory).trim() || fallbackFields.specificCategory;
-        const supplierName = String(row.supplierName ?? fallbackFields.supplierName).trim() || fallbackFields.supplierName;
-        const reason1 = String(row.reason1 ?? fallbackFields.reasons[0]).trim() || fallbackFields.reasons[0];
-        const reason2 = String(row.reason2 ?? fallbackFields.reasons[1]).trim() || fallbackFields.reasons[1];
-        const reason3 = String(row.reason3 ?? fallbackFields.reasons[2]).trim() || fallbackFields.reasons[2];
+        const specificCategory =
+          String(
+            row.specificCategory ?? fallbackFields.specificCategory,
+          ).trim() || fallbackFields.specificCategory;
+        const supplierName =
+          String(row.supplierName ?? fallbackFields.supplierName).trim() ||
+          fallbackFields.supplierName;
+        const reason1 =
+          String(row.reason1 ?? fallbackFields.reasons[0]).trim() ||
+          fallbackFields.reasons[0];
+        const reason2 =
+          String(row.reason2 ?? fallbackFields.reasons[1]).trim() ||
+          fallbackFields.reasons[1];
+        const reason3 =
+          String(row.reason3 ?? fallbackFields.reasons[2]).trim() ||
+          fallbackFields.reasons[2];
 
         return this.renderTemplateDraft(lead, compliance, {
           specificCategory,
@@ -2559,30 +3139,58 @@ Rules:
     try {
       const text = await this.generateText(prompt);
       const parsed = this.parseModelJson<Partial<TargetingSuggestion>>(text);
-      const categories = Array.isArray(parsed.categories) ? parsed.categories.map(String) : [];
-      const industries = Array.isArray(parsed.industries) ? parsed.industries.map(String) : [];
-      const keywords = Array.isArray(parsed.keywords) ? parsed.keywords.map(String) : [];
-      const queries = Array.isArray(parsed.queries) ? parsed.queries.map(String) : [];
+      const categories = Array.isArray(parsed.categories)
+        ? parsed.categories.map(String)
+        : [];
+      const industries = Array.isArray(parsed.industries)
+        ? parsed.industries.map(String)
+        : [];
+      const keywords = Array.isArray(parsed.keywords)
+        ? parsed.keywords.map(String)
+        : [];
+      const queries = Array.isArray(parsed.queries)
+        ? parsed.queries.map(String)
+        : [];
       const description = String(parsed.description ?? '').trim();
 
       const normalized = {
         description:
-          description || `${productName.trim()} for business teams looking to improve outcomes.`,
+          description ||
+          `${productName.trim()} for business teams looking to improve outcomes.`,
         categories: this.normalize(categories, 6),
         industries: this.normalize(industries, 6),
         keywords: this.normalize(keywords, 8),
         queries: this.normalize(queries, Math.max(1, maxQueries)),
       };
 
-      if (this.detectProductFamily(productName) === 'apparel' && !this.hasApparelSignal([description, ...normalized.categories, ...normalized.industries, ...normalized.keywords, ...normalized.queries])) {
+      if (
+        this.detectProductFamily(productName) === 'apparel' &&
+        !this.hasApparelSignal([
+          description,
+          ...normalized.categories,
+          ...normalized.industries,
+          ...normalized.keywords,
+          ...normalized.queries,
+        ])
+      ) {
         return this.keywordFallback(productName, maxQueries, preferredRegion);
       }
 
-      if (this.detectProductFamily(productName) === 'apparel' && this.hasSoftwareFinanceSignal([...normalized.categories, ...normalized.industries, ...normalized.keywords])) {
+      if (
+        this.detectProductFamily(productName) === 'apparel' &&
+        this.hasSoftwareFinanceSignal([
+          ...normalized.categories,
+          ...normalized.industries,
+          ...normalized.keywords,
+        ])
+      ) {
         return this.keywordFallback(productName, maxQueries, preferredRegion);
       }
 
-      if (normalized.industries.length === 0 || normalized.queries.length === 0) {
+      if (
+        normalized.industries.length === 0 ||
+        normalized.queries.length === 0
+      ) {
         return this.keywordFallback(productName, maxQueries, preferredRegion);
       }
 
@@ -2607,10 +3215,13 @@ Rules:
     }
   }
 
-  async suggestProspectDomains(query: string, maxDomains = 6): Promise<string[]> {
-    const embedded = (query.match(/\b[a-z0-9-]+\.(?:com|io|ai|co|net|org|ca)\b/gi) ?? []).map(
-      String,
-    );
+  async suggestProspectDomains(
+    query: string,
+    maxDomains = 6,
+  ): Promise<string[]> {
+    const embedded = (
+      query.match(/\b[a-z0-9-]+\.(?:com|io|ai|co|net|org|ca)\b/gi) ?? []
+    ).map(String);
 
     if (!this.client) {
       return Array.from(new Set(embedded)).slice(0, maxDomains);
@@ -2630,11 +3241,16 @@ Rules:
       const text = await this.generateText(prompt);
       const parsed = this.parseModelJson<DomainSuggestion>(text);
       const normalized = this.normalize(
-        Array.isArray(parsed.domains) ? parsed.domains.map((d) => String(d).toLowerCase()) : [],
+        Array.isArray(parsed.domains)
+          ? parsed.domains.map((d) => String(d).toLowerCase())
+          : [],
         maxDomains,
       ).filter((d) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(d));
 
-      const out = Array.from(new Set([...embedded, ...normalized])).slice(0, maxDomains);
+      const out = Array.from(new Set([...embedded, ...normalized])).slice(
+        0,
+        maxDomains,
+      );
       return out;
     } catch {
       return Array.from(new Set(embedded)).slice(0, maxDomains);

@@ -70,3 +70,46 @@ export function filterBusinessEmails(emails: string[]): string[] {
 
   return out;
 }
+
+function hostnameFrom(value: string | null | undefined): string | null {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    return new URL(withScheme).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function registrableDomain(host: string): string {
+  const parts = host
+    .toLowerCase()
+    .replace(/^www\./, '')
+    .split('.')
+    .filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const secondLevelSuffixes = new Set(['co', 'com', 'net', 'org', 'ac', 'gov']);
+  const lastTwo = parts.slice(-2);
+  if (secondLevelSuffixes.has(lastTwo[0]) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo.join('.');
+}
+
+export function filterCompanyBusinessEmails(
+  emails: string[],
+  companyDomainOrUrl?: string | null,
+): string[] {
+  const businessEmails = filterBusinessEmails(emails);
+  const host = hostnameFrom(companyDomainOrUrl);
+  if (!host) return businessEmails;
+
+  const companyRoot = registrableDomain(host);
+  return businessEmails.filter((email) => {
+    const emailDomain = extractEmailDomain(email);
+    if (!emailDomain) return false;
+    const emailRoot = registrableDomain(emailDomain);
+    return emailRoot === companyRoot || emailDomain.endsWith(`.${companyRoot}`);
+  });
+}

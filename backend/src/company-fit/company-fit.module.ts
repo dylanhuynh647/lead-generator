@@ -6,6 +6,8 @@ import { CompanyFitRecord } from '../entities/company-fit-record.entity';
 import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
 import { IcpConfig } from '../entities/icp-config.entity';
 import { EmailMessageRecord } from '../entities/email-message-record.entity';
+import { QuerySet } from '../entities/query-set.entity';
+import { ScrapeJob } from '../entities/scrape-job.entity';
 import { RegisteredQueuesModule } from '../queues/registered-queues.module';
 import { CompanyFitProcessor } from './company-fit.processor';
 import { EmailMetadataCollector } from './collectors/email-metadata.collector';
@@ -20,6 +22,8 @@ import { LinkIntelCollector } from './collectors/link-intel.collector';
       CompanyFitRunLog,
       IcpConfig,
       EmailMessageRecord,
+      QuerySet,
+      ScrapeJob,
     ]),
   ],
   controllers: [CompanyFitController],

@@ -7,6 +7,7 @@ import { Lead } from '../../entities/lead.entity';
 import { ProductProfile } from '../../entities/product-profile.entity';
 import { QUEUE_ENRICH, EnrichLeadPayload } from '../queue.constants';
 import { AiService } from '../../ai/ai.service';
+import { matchesTargetRegion } from '../../common/target-region';
 
 const ENRICH_WORKER_CONCURRENCY = Math.max(
   1,
@@ -28,38 +29,6 @@ export class EnrichProcessor extends WorkerHost {
     if (!lead.enrichedAt) return false;
     const ageMs = Date.now() - lead.enrichedAt.getTime();
     return ageMs >= 0 && ageMs < ENRICH_REUSE_WINDOW_HOURS * 60 * 60 * 1000;
-  }
-
-  private matchesTargetRegion(
-    location: string | null,
-    profile: ProductProfile | null,
-  ): boolean {
-    const regions = (profile?.targetRegions ?? [])
-      .map((r) => r.trim().toLowerCase())
-      .filter(Boolean);
-    if (!regions.length) return true;
-    const loc = (location ?? '').trim().toLowerCase();
-    if (!loc) return false;
-
-    return regions.some((region) => {
-      if (loc.includes(region)) return true;
-      if (region.includes('ontario')) {
-        const europeanSignals =
-          /(belgium|brussels|france|germany|italy|spain|netherlands|amsterdam|paris|berlin|madrid|rome|europe|eu\b|uk\b|united kingdom|england)/i;
-        if (europeanSignals.test(loc)) return false;
-
-        const ontarioSignals =
-          /(\bontario\b|\bon,\s*canada\b|,\s*on\b|toronto|mississauga|brampton|hamilton|ottawa|london\s*,\s*on|kitchener|waterloo|windsor|markham|vaughan|richmond hill|oakville|burlington)/i;
-        const canadaSignal = /\bcanada\b/i;
-
-        if (ontarioSignals.test(loc)) return true;
-        return (
-          canadaSignal.test(loc) &&
-          /(toronto|ottawa|hamilton|ontario)/i.test(loc)
-        );
-      }
-      return false;
-    });
   }
 
   constructor(
@@ -127,7 +96,13 @@ export class EnrichProcessor extends WorkerHost {
       lead.poorFitSignals = result.poorFitSignals;
       lead.enrichedAt = new Date();
 
-      if (!this.matchesTargetRegion(lead.location, profile)) {
+      if (
+        !matchesTargetRegion(lead.location, profile, {
+          domain: lead.domain,
+          sourceUrl: lead.sourceUrl,
+          contactUrl: lead.contactUrl,
+        })
+      ) {
         await this.leads.remove(lead);
         this.logger.log(`Removed lead ${lead.id} outside target region`);
         continue;

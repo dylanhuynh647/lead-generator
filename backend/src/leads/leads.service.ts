@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -7,12 +7,14 @@ import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
 import { AgentRunLog } from '../entities/agent-run-log.entity';
 import { Lead } from '../entities/lead.entity';
+import { ProductProfile } from '../entities/product-profile.entity';
 import { LeadStatus } from '../entities/enums';
-import { filterBusinessEmails } from '../common/email-blocklist';
+import { filterCompanyBusinessEmails } from '../common/email-blocklist';
 import { AiService } from '../ai/ai.service';
 import { CreateLeadDto } from './dto/create-lead.dto';
 import { LeadQueryDto } from './dto/lead-query.dto';
 import { BulkLeadActionDto } from './dto/bulk-lead-action.dto';
+import { SendTestEmailDto } from './dto/send-test-email.dto';
 import { QUEUE_ENRICH } from '../queues/queue.constants';
 import { SuppressionService } from '../suppression/suppression.service';
 
@@ -28,6 +30,9 @@ export class LeadsService {
     private readonly ai: AiService,
     private readonly config: ConfigService,
     private readonly suppression: SuppressionService,
+    @Optional()
+    @InjectRepository(ProductProfile)
+    private readonly productProfiles?: Repository<ProductProfile>,
   ) {}
 
   private emailComplianceProfile() {
@@ -76,13 +81,31 @@ export class LeadsService {
       (
         this.config.get<string>('OUTREACH_UNSUBSCRIBE_EMAIL') ?? senderEmail
       ).trim() || senderEmail;
-    const unsubscribeUrl =
+    const appBaseUrl =
       (
-        this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ??
-        `mailto:${unsubscribeEmail}?subject=Unsubscribe`
-      ).trim() || `mailto:${unsubscribeEmail}?subject=Unsubscribe`;
+        this.config.get<string>('APP_PUBLIC_URL') ??
+        this.config.get<string>('PUBLIC_API_URL') ??
+        this.config.get<string>('API_PUBLIC_URL') ??
+        'http://localhost:3001'
+      ).trim() || 'http://localhost:3001';
+    const configuredUnsubscribeUrl = (
+      this.config.get<string>('OUTREACH_UNSUBSCRIBE_URL') ?? ''
+    ).trim();
+    const fallbackUnsubscribeUrl = `${appBaseUrl.replace(/\/+$/, '')}/suppression/unsubscribe?email={{email}}`;
+    const rawUnsubscribeUrl =
+      (
+        configuredUnsubscribeUrl &&
+        !/^https?:\/\/(?:www\.)?example\.com(?:\/|$)/i.test(
+          configuredUnsubscribeUrl,
+        )
+          ? configuredUnsubscribeUrl
+          : fallbackUnsubscribeUrl
+      ).trim() || fallbackUnsubscribeUrl;
+    const unsubscribeUrl = rawUnsubscribeUrl.includes('{{email}}')
+      ? rawUnsubscribeUrl
+      : `${rawUnsubscribeUrl}${rawUnsubscribeUrl.includes('?') ? '&' : '?'}email={{email}}`;
     const unsubscribeText = unsubscribeUrl
-      ? `To unsubscribe from future messages, click: ${unsubscribeUrl} or reply with "Unsubscribe".`
+      ? `Unsubscribe: ${unsubscribeUrl}`
       : `To unsubscribe from future messages, reply with "unsubscribe" or email ${unsubscribeEmail}.`;
 
     return {
@@ -183,6 +206,14 @@ export class LeadsService {
     }
 
     const stripped = value
+      .replace(
+        /^(?:about us|contact us|get in touch|official site|homepage|about|contact|home|welcome)\s*[:|\-–—]?\s+/i,
+        '',
+      )
+      .replace(
+        /\s*[:|\-–—]\s*(?:about us|contact us|get in touch|official site|homepage|about|contact|home|welcome)$/i,
+        '',
+      )
       .replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -244,17 +275,54 @@ export class LeadsService {
     return true;
   }
 
+  private hostnameFromUrlLike(value: string | null | undefined): string | null {
+    const raw = String(value ?? '').trim();
+    if (!raw) return null;
+    try {
+      const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      return new URL(withScheme).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      const host = raw
+        .replace(/^https?:\/\//i, '')
+        .split(/[/?#]/)[0]
+        .trim()
+        .toLowerCase()
+        .replace(/^www\./, '');
+      return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(host) ? host : null;
+    }
+  }
+
+  private locationWithDomainFallback(dto: CreateLeadDto, domain: string | null): string | null {
+    const location = dto.location?.trim();
+    if (location) return location;
+
+    const hosts = [
+      this.hostnameFromUrlLike(domain),
+      this.hostnameFromUrlLike(dto.sourceUrl),
+      this.hostnameFromUrlLike(dto.contactUrl),
+    ].filter((host): host is string => !!host);
+
+    return hosts.some((host) => host.endsWith('.ca')) ? 'Canada' : null;
+  }
+
   async create(
     dto: CreateLeadDto,
     options?: { skipEnrichmentQueue?: boolean },
   ): Promise<Lead> {
-    const emails = filterBusinessEmails(dto.emails);
     const domain = dto.domain?.trim().toLowerCase() || null;
+    const rawEmails = filterCompanyBusinessEmails(
+      dto.emails,
+      domain ?? dto.sourceUrl,
+    );
+    const emails = await this.suppression.filterAllowedEmails(rawEmails);
     const resolvedCompanyName = this.resolveCompanyName(dto);
     const normalizedCompanyLabel =
       this.normalizeCompanyName(resolvedCompanyName);
     if (!this.isValidCompanyName(normalizedCompanyLabel)) {
       throw new BadRequestException('Lead must map to a real company');
+    }
+    if (rawEmails.length > 0 && emails.length === 0) {
+      throw new BadRequestException('Lead email is on the do-not-contact list');
     }
     if (!emails.length && !dto.contactUrl?.trim()) {
       throw new BadRequestException(
@@ -262,6 +330,7 @@ export class LeadsService {
       );
     }
     const normalizedCompanyName = normalizedCompanyLabel.toLowerCase();
+    const resolvedLocation = this.locationWithDomainFallback(dto, domain);
     const mergeCandidateOfId = await this.findDuplicateMergeTarget(
       normalizedCompanyName,
       domain,
@@ -277,10 +346,18 @@ export class LeadsService {
         const incomingScore = hasInlineScore
           ? Math.max(0, Math.min(100, dto.score!))
           : null;
-        existing.emails = Array.from(new Set([...existing.emails, ...emails]));
+        existing.emails = await this.suppression.filterAllowedEmails(
+          Array.from(new Set([...existing.emails, ...emails])),
+        );
+        if (dto.productName?.trim()) {
+          existing.productName = dto.productName.trim();
+        }
         if (!existing.domain && domain) existing.domain = domain;
         if (!existing.contactUrl && dto.contactUrl)
           existing.contactUrl = dto.contactUrl;
+        if (!existing.location && resolvedLocation) {
+          existing.location = resolvedLocation;
+        }
         if (!existing.consentBasisUrl && dto.consentBasisUrl) {
           existing.consentBasisUrl = dto.consentBasisUrl;
         }
@@ -303,7 +380,7 @@ export class LeadsService {
       productName: dto.productName?.trim() || null,
       domain,
       industry: dto.industry ?? null,
-      location: dto.location ?? null,
+      location: resolvedLocation,
       sourceUrl: dto.sourceUrl,
       sourceType: dto.sourceType,
       emails,
@@ -387,13 +464,24 @@ export class LeadsService {
     if (q.dateFrom)
       qb.andWhere('l.scrapedAt >= :df', { df: new Date(q.dateFrom) });
     if (q.dateTo) qb.andWhere('l.scrapedAt <= :dt', { dt: new Date(q.dateTo) });
-    return qb.getMany();
+    const leads = await qb.getMany();
+    return this.stripSuppressedEmails(leads);
   }
 
   async findOne(id: string): Promise<Lead> {
     const lead = await this.repo.findOne({ where: { id } });
     if (!lead) throw new NotFoundException('Lead not found');
-    return lead;
+    return (await this.stripSuppressedEmails([lead]))[0];
+  }
+
+  private async stripSuppressedEmails(leads: Lead[]): Promise<Lead[]> {
+    const suppressed = await this.suppression.suppressedEmailSet();
+    return leads.map((lead) => ({
+      ...lead,
+      emails: lead.emails.filter(
+        (email) => !suppressed.has(email.trim().toLowerCase()),
+      ),
+    }));
   }
 
   async updateStatus(id: string, status: LeadStatus): Promise<Lead> {
@@ -495,6 +583,31 @@ export class LeadsService {
     });
   }
 
+  private async productDetailsByName(
+    productNames: Array<string | null | undefined>,
+  ): Promise<Map<string, ProductProfile>> {
+    if (!this.productProfiles) return new Map();
+    const names = Array.from(
+      new Set(
+        productNames
+          .map((name) => name?.trim())
+          .filter((name): name is string => !!name),
+      ),
+    );
+    if (!names.length) return new Map();
+
+    const rows = await this.productProfiles.find({
+      where: { productName: In(names) },
+      order: { updatedAt: 'DESC' },
+    });
+    const byName = new Map<string, ProductProfile>();
+    for (const row of rows) {
+      const key = row.productName.trim().toLowerCase();
+      if (!byName.has(key)) byName.set(key, row);
+    }
+    return byName;
+  }
+
   async createEmailDrafts(leadIds: string[]): Promise<{
     drafts: Array<{
       leadId: string;
@@ -520,20 +633,150 @@ export class LeadsService {
       throw new BadRequestException('No matching leads found');
     }
 
+    const suppressed = await this.suppression.suppressedEmailSet();
+    const draftInputs = ordered.map((lead) => ({
+      lead,
+      emails: lead.emails.filter(
+        (email) => !suppressed.has(email.trim().toLowerCase()),
+      ),
+    }));
+    const blocked = draftInputs.find((row) => row.emails.length === 0);
+    if (blocked) {
+      throw new BadRequestException(
+        `${blocked.lead.companyName} has no sendable email recipients after do-not-contact filtering.`,
+      );
+    }
+
+    const productDetails = await this.productDetailsByName(
+      draftInputs.map(({ lead }) => lead.productName),
+    );
+
     const drafts = await this.ai.generateEmailDraftsBatch(
-      ordered.map((lead) => ({
+      draftInputs.map(({ lead, emails }) => ({
         leadId: lead.id,
         companyName: lead.companyName,
         productName: lead.productName,
         industry: lead.industry,
         location: lead.location,
         summary: lead.summary,
-        emails: lead.emails,
+        contactUrl: lead.contactUrl,
+        emails,
+        productDetails:
+          productDetails.get(lead.productName?.trim().toLowerCase() ?? '') ??
+          null,
       })),
       this.emailComplianceProfile(),
     );
 
-    return { drafts };
+    return {
+      drafts: drafts.map((draft) => ({
+        ...draft,
+        body: this.applyRecipientUnsubscribeLink(
+          draft.body,
+          draft.recipients[0],
+        ),
+      })),
+    };
+  }
+
+  async testSendEmails(dto: SendTestEmailDto): Promise<{
+    dryRun: true;
+    sent: number;
+    batches: Array<{
+      leadId: string;
+      companyName: string;
+      recipients: string[];
+      status: 'queued_for_test';
+    }>;
+  }> {
+    const leadIds = Array.from(
+      new Set(dto.leadIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const recipients = Array.from(
+      new Set(
+        dto.recipients
+          .map((email) => email.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    if (!leadIds.length || !recipients.length) {
+      throw new BadRequestException('leadIds and recipients are required');
+    }
+
+    const invalidRecipient = recipients.find(
+      (email) => !this.isAllowedTestRecipient(email),
+    );
+    if (invalidRecipient) {
+      throw new BadRequestException(
+        `Test email recipient ${invalidRecipient} is not in an allowed test domain.`,
+      );
+    }
+
+    const allowedRecipients =
+      await this.suppression.filterAllowedEmails(recipients);
+    if (allowedRecipients.length !== recipients.length) {
+      throw new BadRequestException(
+        'One or more test recipients are on the do-not-contact list.',
+      );
+    }
+
+    const leads = await this.repo.find({ where: { id: In(leadIds) } });
+    const byId = new Map(leads.map((lead) => [lead.id, lead]));
+    const missing = leadIds.find((id) => !byId.has(id));
+    if (missing) {
+      throw new BadRequestException(`Lead ${missing} was not found`);
+    }
+
+    const batches = leadIds.map((id) => {
+      const lead = byId.get(id)!;
+      if (lead.status !== LeadStatus.APPROVED) {
+        throw new BadRequestException(
+          `Lead ${lead.companyName} must be approved before test sending.`,
+        );
+      }
+      return {
+        leadId: lead.id,
+        companyName: lead.companyName,
+        recipients: allowedRecipients,
+        status: 'queued_for_test' as const,
+      };
+    });
+
+    return {
+      dryRun: true,
+      sent: batches.reduce((sum, row) => sum + row.recipients.length, 0),
+      batches,
+    };
+  }
+
+  private isAllowedTestRecipient(email: string): boolean {
+    const allowedDomains = String(
+      this.config.get('TEST_EMAIL_ALLOWED_DOMAINS') ??
+        'example.com,example.org,test.com,test.local',
+    )
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    const domain = email.split('@')[1]?.toLowerCase() ?? '';
+    return allowedDomains.some(
+      (allowed) => domain === allowed || domain.endsWith(`.${allowed}`),
+    );
+  }
+
+  private applyRecipientUnsubscribeLink(body: string, email?: string): string {
+    const normalized = email?.trim().toLowerCase();
+    if (!normalized) return body;
+    const profile = this.emailComplianceProfile();
+    const encoded = encodeURIComponent(normalized);
+    const unsubscribeUrl = profile.unsubscribeUrl.replace(
+      '{{email}}',
+      encoded,
+    );
+    const unsubscribeText = `Unsubscribe: ${unsubscribeUrl}`;
+    if (/^unsubscribe:/im.test(body)) {
+      return body.replace(/^unsubscribe:.*$/im, unsubscribeText);
+    }
+    return `${body.trim()}\n\n${unsubscribeText}`;
   }
 
   static toCsv(

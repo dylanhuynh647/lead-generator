@@ -17,7 +17,12 @@ import {
   QuerySourceOrigin,
   QuerySourceType,
 } from '../entities/enums';
-import { BuyerPersona, QueryGenerationMode, AiService } from '../ai/ai.service';
+import {
+  BuyerPersona,
+  QueryGenerationMode,
+  AiService,
+  WholesaleQueryPlanMetadata,
+} from '../ai/ai.service';
 import { ScrapeJobsService } from '../scrape-jobs/scrape-jobs.service';
 import { CreateProductProfileDto } from './dto/create-product-profile.dto';
 import { GenerateLeadsDto } from './dto/generate-leads.dto';
@@ -44,15 +49,15 @@ export class ProductProfileService {
 
   private targetCompaniesPerProduct(): number {
     const raw = Number(
-      this.config.get('SCRAPER_TARGET_COMPANIES_PER_PRODUCT') ?? 20,
+      this.config.get('SCRAPER_TARGET_COMPANIES_PER_PRODUCT') ?? 24,
     );
-    if (!Number.isFinite(raw)) return 20;
+    if (!Number.isFinite(raw)) return 24;
     return Math.max(1, Math.min(500, Math.trunc(raw)));
   }
 
   private estimatedCompaniesPerQuery(): number {
-    const raw = Number(this.config.get('SCRAPER_EST_COMPANIES_PER_QUERY') ?? 5);
-    if (!Number.isFinite(raw)) return 5;
+    const raw = Number(this.config.get('SCRAPER_EST_COMPANIES_PER_QUERY') ?? 6);
+    if (!Number.isFinite(raw)) return 6;
     return Math.max(1, Math.min(100, Math.trunc(raw)));
   }
 
@@ -109,6 +114,7 @@ export class ProductProfileService {
 
     const selected: Query[] = [];
     const selectedIds = new Set<string>();
+    const selectedQueryTexts = new Set<string>();
     let round = 0;
     while (selected.length < budgetedMaxQueries) {
       let progressed = false;
@@ -117,8 +123,11 @@ export class ProductProfileService {
         if (round >= perPersonaCap || round >= list.length) continue;
         const query = list[round];
         if (!query || selectedIds.has(query.id)) continue;
+        const normalizedText = query.text.trim().toLowerCase();
+        if (selectedQueryTexts.has(normalizedText)) continue;
         selected.push(query);
         selectedIds.add(query.id);
+        selectedQueryTexts.add(normalizedText);
         progressed = true;
         if (selected.length >= budgetedMaxQueries) break;
       }
@@ -171,6 +180,12 @@ export class ProductProfileService {
   private async resolveProfileForQuerySet(
     dto: GenerateQuerySetDto,
   ): Promise<ProductProfile> {
+    const commercialFields = {
+      pricePerUnit: dto.pricePerUnit?.trim() || null,
+      sourcedFrom: dto.sourcedFrom?.trim() || null,
+      availableQuantity: dto.availableQuantity?.trim() || null,
+      minimumOrderQuantity: dto.minimumOrderQuantity?.trim() || null,
+    };
     if (dto.productProfileId) {
       const profile = await this.repo.findOne({
         where: { id: dto.productProfileId },
@@ -184,6 +199,7 @@ export class ProductProfileService {
       profile.targetRegions = Array.from(
         new Set([...(profile.targetRegions ?? []), dto.region.trim()]),
       );
+      Object.assign(profile, commercialFields);
       return this.repo.save(profile);
     }
 
@@ -197,6 +213,7 @@ export class ProductProfileService {
       existing.targetRegions = Array.from(
         new Set([...(existing.targetRegions ?? []), dto.region.trim()]),
       );
+      Object.assign(existing, commercialFields);
       return this.repo.save(existing);
     }
 
@@ -218,6 +235,7 @@ export class ProductProfileService {
         targetRegions: [dto.region.trim()],
         targetCompanySize: null,
         fitKeywords,
+        ...commercialFields,
       }),
     );
   }
@@ -236,6 +254,7 @@ export class ProductProfileService {
         directories: string[];
       }
     >,
+    metadata?: Partial<WholesaleQueryPlanMetadata>,
   ) {
     if (!generated.length) {
       throw new BadRequestException('No personas were generated');
@@ -249,6 +268,10 @@ export class ProductProfileService {
         totalPersonas: 0,
         totalQueries: 0,
         approvedAt: null,
+        apolloFilters: metadata?.apolloFilters ?? null,
+        icpScoringRubric: metadata?.icpScoringRubric ?? null,
+        coldEmailTemplate: metadata?.coldEmailTemplate ?? null,
+        coldEmailPersona: metadata?.coldEmailPersona ?? null,
       }),
     );
 
@@ -492,12 +515,20 @@ export class ProductProfileService {
       productProfileId: profile.id,
       product: profile.productName,
       category: profile.productCategory,
+      pricePerUnit: profile.pricePerUnit,
+      sourcedFrom: profile.sourcedFrom,
+      availableQuantity: profile.availableQuantity,
+      minimumOrderQuantity: profile.minimumOrderQuantity,
       region: querySet.region,
       status: querySet.status,
       createdAt: querySet.createdAt,
       approvedAt: querySet.approvedAt,
       totalPersonas: querySet.totalPersonas,
       totalQueries: querySet.totalQueries,
+      apollo_filters: querySet.apolloFilters,
+      icp_scoring_rubric: querySet.icpScoringRubric ?? [],
+      cold_email_template: querySet.coldEmailTemplate,
+      cold_email_persona: querySet.coldEmailPersona,
       personas: personaPayload,
       summary: {
         enabledPersonas: enabledPersonaIds.size,
@@ -554,15 +585,38 @@ export class ProductProfileService {
     const supplierCompanyName = dto.supplierCompanyName?.trim() || undefined;
     const profile = await this.resolveProfileForQuerySet(dto);
 
-    const generated = await this.ai.generatePersonasAndQueries(
+    const personas = await this.ai.reasonBuyerPersonas(
       profile.productName,
       profile.productCategory ?? dto.productCategory,
       region,
+      supplierCompanyName,
+    );
+    const plan = await this.ai.generateQueriesForPersonasWithPlan(
+      profile.productName,
+      profile.productCategory ?? dto.productCategory,
+      region,
+      personas,
       mode,
       supplierCompanyName,
     );
+    const byId = new Map(
+      plan.querySets.map((row) => [row.id, row.queries] as const),
+    );
+    const generated = personas.map((persona) => {
+      const queries = byId.get(persona.id) ?? {
+        googleSearch: [],
+        openWeb: [],
+        directories: [],
+      };
+      return {
+        ...persona,
+        googleSearch: queries.googleSearch,
+        openWeb: queries.openWeb,
+        directories: queries.directories,
+      };
+    });
 
-    return this.persistGeneratedQuerySet(profile, region, generated);
+    return this.persistGeneratedQuerySet(profile, region, generated, plan);
   }
 
   async reasonQuerySetPersonas(dto: GenerateQuerySetDto) {
@@ -598,7 +652,7 @@ export class ProductProfileService {
       reasoning: row.reasoning.trim(),
     }));
 
-    const querySets = await this.ai.generateQueriesForPersonas(
+    const plan = await this.ai.generateQueriesForPersonasWithPlan(
       profile.productName,
       profile.productCategory ?? dto.productCategory,
       region,
@@ -607,7 +661,7 @@ export class ProductProfileService {
       supplierCompanyName,
     );
     const byId = new Map(
-      querySets.map((row) => [row.id, row.queries] as const),
+      plan.querySets.map((row) => [row.id, row.queries] as const),
     );
     const generated = personas.map((persona) => {
       const queries = byId.get(persona.id) ?? {
@@ -623,7 +677,7 @@ export class ProductProfileService {
       };
     });
 
-    return this.persistGeneratedQuerySet(profile, region, generated);
+    return this.persistGeneratedQuerySet(profile, region, generated, plan);
   }
 
   async getQuerySet(id: string) {
@@ -794,6 +848,17 @@ export class ProductProfileService {
       profile.productCategory ?? profile.productName,
       querySet.region,
     );
+    const regeneratedPlan = await this.ai.generateQueriesForPersonasWithPlan(
+      profile.productName,
+      profile.productCategory ?? profile.productName,
+      querySet.region,
+      generated.map((persona) => ({
+        id: persona.id,
+        name: persona.name,
+        businessType: persona.businessType,
+        reasoning: persona.reasoning,
+      })),
+    );
 
     const personaMapByKey = new Map<string, Persona>();
     for (const [personaIndex, persona] of generated.entries()) {
@@ -927,6 +992,10 @@ export class ProductProfileService {
 
     querySet.status = QuerySetStatus.DRAFT;
     querySet.approvedAt = null;
+    querySet.apolloFilters = regeneratedPlan.apolloFilters;
+    querySet.icpScoringRubric = regeneratedPlan.icpScoringRubric;
+    querySet.coldEmailTemplate = regeneratedPlan.coldEmailTemplate;
+    querySet.coldEmailPersona = regeneratedPlan.coldEmailPersona;
     await this.querySets.save(querySet);
 
     await this.recomputeQuerySetTotals(id);

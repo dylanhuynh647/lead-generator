@@ -1,108 +1,74 @@
 # Database Migration Guide
 
-This document explains how to run the database migrations for this project.
+The backend uses TypeORM migrations stored in `backend/src/database/migrations`.
 
-## Overview
+## Run Migrations
 
-The project uses TypeORM for database migrations. All migrations are stored in `src/database/migrations/`.
-
-## Running Migrations
-
-### Prerequisites
-
-1. Ensure your `.env` file has the correct `DATABASE_URL` configured
-2. PostgreSQL server must be running and accessible
-3. Backend dependencies must be installed: `npm install`
-
-### Method 1: Using TypeORM CLI (Recommended)
+From `backend/`:
 
 ```bash
-cd backend
-
-# Run all pending migrations
 npm run typeorm migration:run
+```
 
-# Revert the last migration
+To revert the last migration:
+
+```bash
 npm run typeorm migration:revert
 ```
 
-### Method 2: Using Docker Compose
-
-If running the application in Docker, migrations can be run before starting the app:
+With Docker Compose:
 
 ```bash
-# Run migrations in the backend container
 docker compose exec backend npm run typeorm migration:run
 ```
 
 ## Current Migrations
 
-### 1. RenameGoogleMapsToGoogleSearch (1746086400000)
+### RenameGoogleMapsToGoogleSearch (1746086400000)
 
-**Purpose:** Rename the `google_maps` source to `google_search` to reflect that the backend uses Apify Google Search Scraper instead of the Google Maps API.
+Renames the old `google_maps` source values to `google_search` because the backend uses Apify Google Search rather than Google Maps automation.
 
-**Changes:**
-- Updates `lead.source_type` enum values: `'google_maps'` → `'google_search'`
-- Updates `scrape_job.source_type` enum values: `'google_maps'` → `'google_search'`
-- Updates `query.source_type` enum values: `'google_maps'` → `'google_search'` and `'googleMaps'` → `'googleSearch'`
+### AddWholesaleQuerySetOutputs (1746230400000)
 
-**Deployment Steps:**
+Adds query-set output columns:
 
-1. **Backup your database** before running migrations:
-   ```bash
-   pg_dump $DATABASE_URL > backup_$(date +%s).sql
-   ```
+- `apolloFilters`
+- `icpScoringRubric`
+- `coldEmailTemplate`
+- `coldEmailPersona`
 
-2. **Run the migration:**
-   ```bash
-   npm run typeorm migration:run
-   ```
+### CreateApolloCompanies (1746316800000)
 
-3. **Verify the migration:**
-   ```sql
-   -- Check that values were updated
-   SELECT DISTINCT source_type FROM lead;
-   SELECT DISTINCT source_type FROM scrape_job;
-   ```
+Adds local Apollo CSV company storage for imported account data.
 
-4. **If rollback is needed:**
-   ```bash
-   npm run typeorm migration:revert
-   ```
+### AddProductCommercialFields (1746403200000)
 
-## Troubleshooting
+Adds optional commercial product context to `product_profiles`:
 
-**"Cannot find module 'data-source'" error:**
-- Ensure you're running the command from the `backend/` directory
-- Make sure `tsconfig.json` is properly configured
+- `pricePerUnit`
+- `sourcedFrom`
+- `availableQuantity`
+- `minimumOrderQuantity`
 
-**"Database connection failed" error:**
-- Verify your `DATABASE_URL` in `.env` is correct
-- Ensure PostgreSQL is running: `psql -U postgres -c "SELECT 1"`
+Email draft generation uses these values to explain product fit, competitive pricing, quantity/MOQ, sourcing, and shipping support.
 
-**Migration shows "Already run" but query shows old values:**
-- Check that you're connected to the correct database
-- Verify the migration timestamp is correct
-- Check TypeORM's migration history table: `SELECT * FROM typeorm_metadata WHERE type='migration'`
+## Recommended Deployment Steps
 
-## Creating New Migrations
+1. Back up the database.
+2. Run `npm run typeorm migration:run` from `backend/`.
+3. Verify application startup and the relevant tables.
+4. Revert only if needed with `npm run typeorm migration:revert`.
 
-To create a new migration:
+## Creating Migrations
 
 ```bash
-# Generate a new migration file (auto-detects schema changes)
-npm run typeorm migration:generate -- src/database/migrations/DescriptiveName
-
-# Or create an empty migration template
+cd backend
 npm run typeorm migration:create -- src/database/migrations/DescriptiveName
 ```
 
-## Development vs. Production
+For generated migrations:
 
-- **Development:** `synchronize: true` in `database.module.ts` means schema changes are auto-applied on startup
-- **Production:** Always use explicit migrations; `synchronize: false` prevents auto-schema changes
-
-## Additional Resources
-
-- [TypeORM Migrations Documentation](https://typeorm.io/migrations)
-- [PostgreSQL Backup/Restore Guide](https://www.postgresql.org/docs/current/backup-dump.html)
+```bash
+cd backend
+npm run typeorm migration:generate -- src/database/migrations/DescriptiveName
+```

@@ -3,9 +3,8 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { ApolloCsvModule } from '../apollo-csv/apollo-csv.module';
 import { DatabaseModule } from '../database/database.module';
-import { ApolloCompany } from '../entities/apollo-company.entity';
 import { ApolloCsvLookupService } from '../scraper/apollo-csv-lookup.service';
 
 @Module({
@@ -14,9 +13,8 @@ import { ApolloCsvLookupService } from '../scraper/apollo-csv-lookup.service';
       isGlobal: true,
     }),
     DatabaseModule,
-    TypeOrmModule.forFeature([ApolloCompany]),
+    ApolloCsvModule,
   ],
-  providers: [ApolloCsvLookupService],
 })
 class ApolloCsvIngestModule {}
 

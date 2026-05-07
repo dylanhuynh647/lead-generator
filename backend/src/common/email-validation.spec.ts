@@ -1,3 +1,4 @@
+import { filterCompanyBusinessEmails } from './email-blocklist';
 import { assessEmailAddress, isValidOrLikelyEmail } from './email-validation';
 
 describe('email-validation', () => {
@@ -23,5 +24,14 @@ describe('email-validation', () => {
     const result = assessEmailAddress('team@example.com');
     expect(result.validity).toBe('invalid');
     expect(result.reason).toBe('reserved_domain');
+  });
+
+  it('keeps only business emails related to the company domain', () => {
+    expect(
+      filterCompanyBusinessEmails(
+        ['sales@acme.com', 'sales@other-vendor.com', 'Sales@Acme.com'],
+        'https://www.acme.com/about',
+      ),
+    ).toEqual(['sales@acme.com']);
   });
 });

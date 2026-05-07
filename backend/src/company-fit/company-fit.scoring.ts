@@ -418,6 +418,47 @@ function compileReasoning(
   return out;
 }
 
+function productRubricSignal(
+  rubric: ScoringContext['productRubric'],
+  collectors: ScoringContext['collectors'],
+): { score: number; reasoning: string[]; detractors: string[] } | null {
+  if (!rubric?.length) return null;
+  const evidenceText = collectors
+    .flatMap((collector) => [
+      ...collector.categories.map((item) => item.matched),
+      ...collector.useCases.map((item) => item.matched),
+      ...collector.verticals.map((item) => item.value),
+      ...collector.wholesaleSignals.map((item) => item.snippet ?? item.signal),
+      ...collector.intentSignals,
+      ...collector.evidenceSnippets.map((item) => item.snippet),
+    ])
+    .join(' ')
+    .toLowerCase();
+  const totalWeight = rubric.reduce((sum, row) => sum + row.weight, 0) || 1;
+  let matchedWeight = 0;
+  const reasoning: string[] = [];
+  const detractors: string[] = [];
+
+  for (const row of rubric) {
+    const words = normalized(row.criterion)
+      .split(/\s+/)
+      .filter((word) => word.length >= 4);
+    const matched = words.some((word) => evidenceText.includes(word));
+    if (matched) {
+      matchedWeight += row.weight;
+      reasoning.push(`product_rubric: yes (${row.weight}) ${row.criterion}`);
+    } else {
+      detractors.push(`product_rubric: no (${row.weight}) ${row.criterion}`);
+    }
+  }
+
+  return {
+    score: scoreRound(matchedWeight / totalWeight),
+    reasoning,
+    detractors,
+  };
+}
+
 export function computeCompanyFit(
   context: ScoringContext,
 ): CompanyFitComputation {
@@ -431,12 +472,16 @@ export function computeCompanyFit(
   const tech = mergeTechStack(collectors, context);
   const contactAggregate = aggregateContacts(collectors);
 
-  const fitScore = scoreRound(
+  const globalFitScore = scoreRound(
     product.score * icp.weights.product_alignment +
       size.score * icp.weights.size +
       vertical.score * icp.weights.vertical +
       wholesale.score * icp.weights.wholesale_posture,
   );
+  const rubric = productRubricSignal(context.productRubric, collectors);
+  const fitScore = rubric
+    ? scoreRound(rubric.score * 0.7 + globalFitScore * 0.3)
+    : globalFitScore;
 
   const evidenceSnippets = distinctBy(
     collectors.flatMap((result) => result.evidenceSnippets),
@@ -464,6 +509,9 @@ export function computeCompanyFit(
     ],
     ['product_alignment', 'size', 'vertical', 'wholesale_posture'],
   );
+  if (rubric) {
+    scoreReasoning.unshift(...rubric.reasoning);
+  }
 
   const scoreDetractors: string[] = [
     ...product.detractors,
@@ -474,6 +522,7 @@ export function computeCompanyFit(
     ...(wholesale.score === 0
       ? ['No wholesale buyer posture signals detected.']
       : []),
+    ...(rubric?.detractors ?? []),
   ];
 
   const sufficientDimensions = [

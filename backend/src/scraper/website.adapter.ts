@@ -2,12 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { load } from 'cheerio';
 import { chromium, type Browser } from 'playwright';
+import { isBlockedContentDomain } from '../common/content-domain-blocklist';
 import { filterBusinessEmails } from '../common/email-blocklist';
 import { LeadSourceType } from '../entities/enums';
 import { AiService } from '../ai/ai.service';
 import { ScraperService } from './scraper.service';
 import { parseHtmlPage, sortUrlsByCrawlPriority } from './html.util';
 import { registrableHost, sameRegistrableDomain } from './url.util';
+import { clampInt, mapConcurrent } from './rate-limiter.util';
 
 export type WebsiteLeadPayload = {
   companyName: string;
@@ -169,22 +171,31 @@ export class WebsiteAdapter {
   private maxPages(): number {
     return Math.max(
       1,
-      Math.min(80, Number(this.config.get('SCRAPER_WEBSITE_MAX_PAGES') ?? 3)),
+      Math.min(80, Number(this.config.get('SCRAPER_WEBSITE_MAX_PAGES') ?? 2)),
     );
   }
 
   private navTimeout(): number {
-    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 20_000);
+    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 8_000);
   }
 
   private perSeedTimeoutMs(): number {
-    return Number(this.config.get('SCRAPER_PER_SEED_TIMEOUT_MS') ?? 12_000);
+    return Number(this.config.get('SCRAPER_PER_SEED_TIMEOUT_MS') ?? 6_000);
+  }
+
+  private seedCrawlConcurrency(): number {
+    return clampInt(
+      this.config.get('SCRAPER_SEED_CRAWL_CONCURRENCY'),
+      8,
+      1,
+      12,
+    );
   }
 
   private maxDiscoveredDomains(): number {
     return Math.max(
       1,
-      Math.min(12, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 5)),
+      Math.min(20, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 4)),
     );
   }
 
@@ -213,7 +224,7 @@ export class WebsiteAdapter {
       0,
       Math.min(
         this.maxDiscoveredDomains(),
-        Number(this.config.get('SCRAPER_AI_DOMAIN_TOPUP_THRESHOLD') ?? 3),
+        Number(this.config.get('SCRAPER_AI_DOMAIN_TOPUP_THRESHOLD') ?? 0),
       ),
     );
   }
@@ -291,14 +302,16 @@ export class WebsiteAdapter {
       );
       return [];
     }
-    const out: WebsiteLeadPayload[] = [];
-    for (const seed of seeds) {
+    const rows = await mapConcurrent(
+      seeds,
+      this.seedCrawlConcurrency(),
+      async (seed): Promise<WebsiteLeadPayload | null> => {
       const compliance = await this.scraper.isWebsiteCrawlAllowed(seed);
       if (!compliance.allowed) {
         this.logger.debug(
           `Skipping discovered domain (${compliance.reason}): ${seed}`,
         );
-        continue;
+        return null;
       }
 
       let payload: WebsiteLeadPayload | null = null;
@@ -318,9 +331,20 @@ export class WebsiteAdapter {
       if (!payload) {
         payload = this.buildFallbackSeedPayload(seed, raw);
       }
-      if (payload) out.push(payload);
-    }
-    return out;
+      return payload;
+      },
+    );
+    return rows.filter((payload): payload is WebsiteLeadPayload => !!payload);
+  }
+
+  private discoveryTimeoutMs(): number {
+    return Math.max(
+      2_000,
+      Math.min(
+        20_000,
+        Number(this.config.get('SCRAPER_DISCOVERY_TIMEOUT_MS') ?? 6_000),
+      ),
+    );
   }
 
   private buildFallbackSeedPayload(
@@ -450,7 +474,7 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -517,7 +541,7 @@ export class WebsiteAdapter {
           },
           body: JSON.stringify(input),
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -589,7 +613,7 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -610,7 +634,7 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -672,6 +696,7 @@ export class WebsiteAdapter {
   }
 
   private isExcludedDiscoveryHost(host: string): boolean {
+    if (isBlockedContentDomain(host)) return true;
     if (/(^|\.)dictionary\./i.test(host)) return true;
     if (/(^|\.)thesaurus\./i.test(host)) return true;
     if (

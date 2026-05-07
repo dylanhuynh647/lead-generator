@@ -1,7 +1,12 @@
 import { createReadStream } from 'fs';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { parse } from 'csv-parse';
@@ -20,11 +25,18 @@ export type ApolloLookupResult = {
   sourceFile: string;
 };
 
-type IngestSummary = {
+export type ApolloCsvIngestSummary = {
   processedFiles: number;
   importedRows: number;
   skippedRows: number;
   failedFiles: string[];
+};
+
+export type ApolloCsvUpload = {
+  originalname: string;
+  mimetype?: string;
+  size: number;
+  buffer: Buffer;
 };
 
 @Injectable()
@@ -38,7 +50,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
   private readonly insertBatchSize: number;
 
   private lastSyncAt = 0;
-  private inFlightSync: Promise<IngestSummary> | null = null;
+  private inFlightSync: Promise<ApolloCsvIngestSummary> | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -62,7 +74,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
     );
     this.defaultLookupLimit = clampInt(
       this.config.get('APOLLO_LOOKUP_MAX_RESULTS'),
-      20,
+      10,
       1,
       200,
     );
@@ -152,7 +164,33 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return out;
   }
 
-  async syncCsvFolder(force: boolean): Promise<IngestSummary> {
+  async ingestUploadedFile(
+    file: ApolloCsvUpload | undefined,
+  ): Promise<ApolloCsvIngestSummary & { fileName: string }> {
+    if (!file) {
+      throw new BadRequestException('Upload a CSV file.');
+    }
+
+    const originalName = sanitizeCsvFileName(file.originalname);
+    if (!originalName.toLowerCase().endsWith('.csv')) {
+      throw new BadRequestException('Apollo upload must be a .csv file.');
+    }
+
+    if (!file.buffer?.length) {
+      throw new BadRequestException('Uploaded CSV is empty.');
+    }
+
+    await this.ensureFolders();
+    const fileName = await this.resolveInboxFileName(originalName);
+    await fs.writeFile(path.join(this.inboxDir, fileName), file.buffer, {
+      flag: 'wx',
+    });
+
+    const summary = await this.syncCsvFolder(true);
+    return { ...summary, fileName };
+  }
+
+  async syncCsvFolder(force: boolean): Promise<ApolloCsvIngestSummary> {
     if (!force && Date.now() - this.lastSyncAt < this.syncIntervalMs) {
       return {
         processedFiles: 0,
@@ -162,7 +200,10 @@ export class ApolloCsvLookupService implements OnModuleInit {
       };
     }
 
-    if (this.inFlightSync) return this.inFlightSync;
+    if (this.inFlightSync) {
+      if (!force) return this.inFlightSync;
+      await this.inFlightSync;
+    }
 
     this.inFlightSync = this.ingestPendingFiles()
       .then((summary) => {
@@ -176,7 +217,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return this.inFlightSync;
   }
 
-  private async ingestPendingFiles(): Promise<IngestSummary> {
+  private async ingestPendingFiles(): Promise<ApolloCsvIngestSummary> {
     await this.ensureFolders();
 
     const entries = await fs.readdir(this.inboxDir, { withFileTypes: true });
@@ -185,7 +226,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
       .map((entry) => entry.name)
       .filter((name) => name.toLowerCase().endsWith('.csv'));
 
-    const summary: IngestSummary = {
+    const summary: ApolloCsvIngestSummary = {
       processedFiles: 0,
       importedRows: 0,
       skippedRows: 0,
@@ -427,6 +468,24 @@ export class ApolloCsvLookupService implements OnModuleInit {
     const targetPath = path.join(targetDir, `${base}-${stamp}${ext}`);
     await fs.rename(sourcePath, targetPath);
   }
+
+  private async resolveInboxFileName(originalName: string): Promise<string> {
+    const ext = path.extname(originalName);
+    const base = path.basename(originalName, ext);
+    const stamp = new Date().toISOString().replace(/[.:]/g, '-');
+    let candidate = `${base}-${stamp}${ext}`;
+    let counter = 1;
+
+    while (true) {
+      try {
+        await fs.access(path.join(this.inboxDir, candidate));
+      } catch {
+        return candidate;
+      }
+      candidate = `${base}-${stamp}-${counter}${ext}`;
+      counter += 1;
+    }
+  }
 }
 
 function normalizeHeader(value: string): string {
@@ -483,4 +542,15 @@ function parseEmployeeCount(value: string | null): number | null {
   if (!numbers.length) return null;
 
   return Math.max(...numbers);
+}
+
+function sanitizeCsvFileName(value: string): string {
+  const ext = path.extname(value).toLowerCase();
+  const base =
+    path
+      .basename(value, ext)
+      .replace(/[^a-z0-9._-]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 120) || 'apollo-upload';
+  return `${base}${ext || '.csv'}`;
 }

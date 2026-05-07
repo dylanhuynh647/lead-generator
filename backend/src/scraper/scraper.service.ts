@@ -3,13 +3,22 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { lookup } from 'dns/promises';
 import { isIP } from 'net';
-import robotsParser from 'robots-parser';
+import robotsParser = require('robots-parser');
 import { Repository } from 'typeorm';
 import { ComplianceDecision } from '../entities/compliance-decision.entity';
 import { PlatformSettings } from '../entities/platform-settings.entity';
 
 const DEFAULT_UA =
   'LeadGeneratorBot/1.0 (+https://example.local; collection-only; contact admin@example.local)';
+
+type RobotsTxt = {
+  isAllowed(url: string, ua?: string): boolean | undefined;
+};
+
+const parseRobotsTxt = robotsParser as unknown as (
+  url: string,
+  robotstxt: string,
+) => RobotsTxt;
 
 function isPrivateIpAddress(address: string): boolean {
   if (isIP(address) === 4) {
@@ -102,7 +111,7 @@ export class ScraperService {
         signal: AbortSignal.timeout(15_000),
       });
       const body = res.ok ? await res.text() : '';
-      const robots = robotsParser(robotsUrl, body);
+      const robots = parseRobotsTxt(robotsUrl, body);
       const allowed = robots.isAllowed(url, this.userAgent);
       if (allowed === false) {
         this.logger.warn(`robots.txt disallows ${url} for ${this.userAgent}`);

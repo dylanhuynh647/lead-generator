@@ -1,6 +1,5 @@
 import { apiGet } from "@/lib/api";
 import { getLists, type ListSummary } from "@/lib/lists-api";
-import DatabaseRefreshControls from "./database-refresh-controls";
 import GenerateLeadsForm from "./generate-leads-form";
 import LeadsTable, { type Lead } from "./leads-table";
 
@@ -26,16 +25,16 @@ export default async function Home() {
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-6 sm:px-6 lg:px-8">
       <section className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
-        <div className="rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.84)] p-6 shadow-[0_24px_80px_rgba(3,8,20,0.35)]">
+        <div className="animate-panel-enter rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.84)] p-6 shadow-[0_24px_80px_rgba(3,8,20,0.35)]">
           <p className="text-xs font-semibold uppercase tracking-[0.26em] text-[var(--accent)]">
-            Lead review workspace
+            Outreach command center
           </p>
-          <h1 className="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-            Generate drafts, review them by hand, then decide what ships.
+          <h1 className="animate-title-rise mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            Turn messy markets into focused, review-ready outreach.
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-white/68 sm:text-base">
-            Use the table to filter and review collected leads. The email button
-            only opens a draft preview; it does not send anything.
+            Shape buyer personas, uncover qualified companies, and craft the
+            first draft without letting automation outrun your judgment.
           </p>
         </div>
 
@@ -51,10 +50,6 @@ export default async function Home() {
       </section>
 
       <GenerateLeadsForm />
-
-      <div className="flex justify-end">
-        <DatabaseRefreshControls />
-      </div>
 
       <LeadsTable leads={leads} lists={lists} />
     </main>

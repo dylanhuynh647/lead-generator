@@ -2,6 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { AiService } from '../ai/ai.service';
+import {
+  PRODUCT_FAMILY_TUNING,
+  productFamilyFromProfile,
+} from '../common/product-family-targeting';
 import { ProductProfile } from '../entities/product-profile.entity';
 import { TargetCompanySize } from '../entities/enums';
 import type { WebsiteLeadPayload } from './website.adapter';
@@ -31,6 +35,7 @@ export class ProspectFitVerifierService {
   private readonly logger = new Logger(ProspectFitVerifierService.name);
   private readonly enabled: boolean;
   private readonly scoreThreshold: number;
+  private readonly heuristicAutoAcceptScore: number;
   private readonly maxChecksPerJob: number;
   private readonly cacheTtlMs: number;
   private readonly limiter: SlidingWindowRateLimiter;
@@ -61,9 +66,15 @@ export class ProspectFitVerifierService {
       1,
       100,
     );
+    this.heuristicAutoAcceptScore = clampInt(
+      this.config.get('SCRAPER_HEURISTIC_AUTO_ACCEPT_SCORE'),
+      58,
+      1,
+      100,
+    );
     this.maxChecksPerJob = clampInt(
       this.config.get('SCRAPER_AI_FIT_VERIFY_MAX_PER_JOB'),
-      20,
+      8,
       1,
       200,
     );
@@ -81,7 +92,7 @@ export class ProspectFitVerifierService {
     );
     const minIntervalMs = clampInt(
       this.config.get('SCRAPER_AI_FIT_VERIFY_MIN_INTERVAL_MS'),
-      2_000,
+      750,
       0,
       60_000,
     );
@@ -111,6 +122,12 @@ export class ProspectFitVerifierService {
     }
     if (!input.profile) {
       return this.withReason(fallback, 'profile_missing');
+    }
+    if (
+      input.heuristicAccepted &&
+      fallback.score >= this.heuristicAutoAcceptScore
+    ) {
+      return this.withReason(fallback, 'strong_heuristic_fit');
     }
 
     const context = this.buildContextSnippet(input.payload);
@@ -206,6 +223,10 @@ export class ProspectFitVerifierService {
         'category_unknown',
         'operational_gap',
         'strategic_limited',
+        'seller_only_storefront',
+        'own_brand_only',
+        'no_wholesale_program',
+        'no_reseller_channel',
       ].includes(signal),
     );
     const accepted = score >= this.scoreThreshold && !hardSignal;
@@ -243,9 +264,14 @@ export class ProspectFitVerifierService {
     const summaryPrefix = input.heuristicAccepted
       ? 'Heuristic fit gate passed.'
       : 'Heuristic fit gate flagged weak alignment.';
+    const hardRejection = this.isHardHeuristicRejectionReason(
+      input.heuristicReason,
+    );
+    const accepted =
+      input.heuristicAccepted || (!hardRejection && score >= 40);
 
     return {
-      accepted: true,
+      accepted,
       score,
       summary: `${summaryPrefix} Reason: ${input.heuristicReason}.`,
       industry: input.payload.industry,
@@ -276,6 +302,16 @@ export class ProspectFitVerifierService {
     ]
       .join(' ')
       .toLowerCase();
+    const companyEvidence = [
+      payload.companyName,
+      payload.industry ?? '',
+      payload.initialSummary ?? '',
+      payload.sourceUrl,
+      payload.contactUrl ?? '',
+      ...(payload.emails ?? []),
+    ]
+      .join(' ')
+      .toLowerCase();
 
     const keywords = (profile?.fitKeywords ?? [])
       .map((entry) => entry.trim().toLowerCase())
@@ -285,13 +321,22 @@ export class ProspectFitVerifierService {
       .filter((entry) => entry.length >= 3);
 
     const keywordHits = keywords.filter((entry) => text.includes(entry)).length;
+    const directKeywordHits = keywords.filter((entry) =>
+      companyEvidence.includes(entry),
+    ).length;
     const industryHits = industries.filter((entry) =>
       text.includes(entry),
+    ).length;
+    const directIndustryHits = industries.filter((entry) =>
+      companyEvidence.includes(entry),
     ).length;
 
     const productTerms = this.extractProductTerms(profile);
     const offeringHits = productTerms.filter((entry) =>
       text.includes(entry),
+    ).length;
+    const directOfferingHits = productTerms.filter((entry) =>
+      companyEvidence.includes(entry),
     ).length;
 
     const hasKnownForOrSellSignal =
@@ -299,11 +344,19 @@ export class ProspectFitVerifierService {
         text,
       );
     const hasBuyerChannelSignal =
-      /(distributor|reseller|dealer|stockist|wholesale account|private\s*label|procurement|purchasing|retail partners?|vendor application|channel partners?)/i.test(
+      /(distributor|reseller|dealer|stockist|wholesale account|private\s*label|procurement|purchasing|retail partners?|vendor application|channel partners?|retailers?|retail stores?|boutiques?|e-?commerce|shopify|marketplace sellers?|department stores?|category buyers?)/i.test(
         text,
       );
     const sellerOnlyStorefrontSignal =
       /(add\s+to\s+cart|checkout|shop now|new arrivals|lookbook|size chart|wishlist|free shipping|returns? policy)/i.test(
+        text,
+      );
+    const governmentSignal =
+      /\.(gov|gc)(\.|\/|$)|\b(government|municipal|ministry|department of|city of|county of|public health|official state|official government)\b/i.test(
+        text,
+      );
+    const nonCommercialInfoSignal =
+      /\b(association|federation|foundation|council|chamber of commerce|nonprofit|non-profit|not-for-profit|charity|society|institute|board|alliance|coalition|resource center|information portal|consumer guide|buyers guide|member directory)\b/i.test(
         text,
       );
     const hasContactPage =
@@ -328,22 +381,68 @@ export class ProspectFitVerifierService {
       text,
       profile,
     );
+    const categoryAlignment = this.productCategoryAlignmentScore(
+      payload,
+      profile,
+      text,
+    );
 
-    let score = 28;
-    if (payload.domain) score += 8;
-    if (payload.location) score += 4;
+    let score = 18;
+    if (payload.domain) score += 4;
+    if (payload.location) score += 2;
     score += Math.min(26, keywordHits * 7);
     score += Math.min(20, industryHits * 10);
     score += Math.min(16, offeringHits * 6);
-    if (hasKnownForOrSellSignal && hasBuyerChannelSignal) score += 8;
-    else if (hasKnownForOrSellSignal && !hasBuyerChannelSignal) score -= 6;
-    if (sellerOnlyStorefrontSignal && !hasBuyerChannelSignal) score -= 10;
+    score += Math.min(20, directKeywordHits * 8);
+    score += Math.min(14, directIndustryHits * 7);
+    score += Math.min(12, directOfferingHits * 6);
+    if (hasKnownForOrSellSignal && hasBuyerChannelSignal) score += 10;
+    else if (hasKnownForOrSellSignal && !hasBuyerChannelSignal) score -= 12;
+    if (sellerOnlyStorefrontSignal && !hasBuyerChannelSignal) score -= 12;
+    if (!hasBuyerChannelSignal) score -= 10;
+    if (
+      directKeywordHits === 0 &&
+      directIndustryHits === 0 &&
+      directOfferingHits === 0
+    ) {
+      score -= 12;
+    }
+    if (governmentSignal) score -= 50;
+    if (nonCommercialInfoSignal && !hasBuyerChannelSignal) score -= 28;
     score += pricingAlignment;
     score += sizeAlignment;
+    score += categoryAlignment;
     score += contactabilityScore;
-    if (!heuristicAccepted) score -= 14;
+    if (!heuristicAccepted) score -= 8;
 
     return Math.max(1, Math.min(100, Math.round(score)));
+  }
+
+  private productCategoryAlignmentScore(
+    payload: WebsiteLeadPayload,
+    profile: ProductProfile | null,
+    combinedText: string,
+  ): number {
+    const family = productFamilyFromProfile(profile);
+    const tuning = PRODUCT_FAMILY_TUNING[family];
+    if (!tuning || family === 'general') return 0;
+
+    const companyEvidence = [
+      payload.companyName,
+      payload.industry ?? '',
+      payload.domain ?? '',
+      payload.sourceUrl,
+      payload.contactUrl ?? '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    const familySignal = tuning.required.test(combinedText);
+    const directCompanyFamilySignal = tuning.required.test(companyEvidence);
+    const offCategoryCompanySignal = tuning.offCategory.test(companyEvidence);
+
+    if (offCategoryCompanySignal && !directCompanyFamilySignal) return -45;
+    if (!familySignal) return -10;
+    return 8;
   }
 
   private extractProductTerms(profile: ProductProfile | null): string[] {
@@ -555,5 +654,15 @@ export class ProspectFitVerifierService {
       ...row,
       reason,
     };
+  }
+
+  private isHardHeuristicRejectionReason(reason: string): boolean {
+    return [
+      'blacklisted_finance_crypto_for_physical_wholesale',
+      'outside_vertical_food_signal',
+      'consumer_or_nonbusiness_signal',
+      'brand_owner_not_reseller',
+      'seller_only_no_channel_buying_signal',
+    ].includes(reason) || /^outside_[a-z_]+_category_service_vertical$/.test(reason);
   }
 }

@@ -12,8 +12,50 @@ import { ProductProfile } from '../../entities/product-profile.entity';
 import { QUEUE_SCRAPE, ScrapeJobPayload } from '../queue.constants';
 import { ScrapeRunnerService } from '../../scraper/scrape-runner.service';
 
+const parsePositiveInt = (
+  value: string | undefined,
+  fallback: number,
+): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+};
+
+const SCRAPE_WORKER_CONCURRENCY = Math.max(
+  1,
+    Math.min(
+    4,
+    parsePositiveInt(process.env.SCRAPE_WORKER_CONCURRENCY, 3),
+  ),
+);
+const SCRAPE_WORKER_LOCK_DURATION_MS = parsePositiveInt(
+  process.env.SCRAPE_WORKER_LOCK_DURATION_MS,
+  10 * 60 * 1000,
+);
+const SCRAPE_WORKER_LOCK_RENEW_MS = Math.min(
+  parsePositiveInt(
+    process.env.SCRAPE_WORKER_LOCK_RENEW_MS,
+    Math.max(30_000, Math.floor(SCRAPE_WORKER_LOCK_DURATION_MS / 2)),
+  ),
+  Math.max(1_000, Math.floor(SCRAPE_WORKER_LOCK_DURATION_MS / 2)),
+);
+const SCRAPE_WORKER_STALLED_INTERVAL_MS = parsePositiveInt(
+  process.env.SCRAPE_WORKER_STALLED_INTERVAL_MS,
+  60_000,
+);
+const SCRAPE_WORKER_MAX_STALLED_COUNT = Math.max(
+  0,
+  Math.min(
+    5,
+    parsePositiveInt(process.env.SCRAPE_WORKER_MAX_STALLED_COUNT, 2),
+  ),
+);
+
 @Processor(QUEUE_SCRAPE, {
-  concurrency: 2,
+  concurrency: SCRAPE_WORKER_CONCURRENCY,
+  lockDuration: SCRAPE_WORKER_LOCK_DURATION_MS,
+  lockRenewTime: SCRAPE_WORKER_LOCK_RENEW_MS,
+  stalledInterval: SCRAPE_WORKER_STALLED_INTERVAL_MS,
+  maxStalledCount: SCRAPE_WORKER_MAX_STALLED_COUNT,
 })
 export class ScrapeProcessor extends WorkerHost {
   private readonly logger = new Logger(ScrapeProcessor.name);
@@ -82,6 +124,9 @@ export class ScrapeProcessor extends WorkerHost {
     row: ScrapeJob,
     maxScore: number,
   ): Promise<void> {
+    if (String(process.env.SCRAPER_AUTO_REFINE_ENABLED ?? 'false') !== 'true') {
+      return;
+    }
     if (row.sourceType === 'website') return;
     if (maxScore >= this.refinementThreshold) return;
     if (await this.hasHighScoreLead()) return;
@@ -149,6 +194,11 @@ export class ScrapeProcessor extends WorkerHost {
       return;
     }
 
+    if (row.status === ScrapeJobStatus.COMPLETED) {
+      this.logger.log(`Scrape job ${scrapeJobId} already completed; skipping`);
+      return;
+    }
+
     row.status = ScrapeJobStatus.RUNNING;
     row.startedAt = new Date();
     row.errorLog = null;
@@ -180,5 +230,10 @@ export class ScrapeProcessor extends WorkerHost {
   @OnWorkerEvent('failed')
   onFailed(job: Job | undefined, err: Error): void {
     this.logger.error(`Job ${job?.id} failed after retries: ${err.message}`);
+  }
+
+  @OnWorkerEvent('stalled')
+  onStalled(jobId: string): void {
+    this.logger.warn(`Scrape job ${jobId} stalled and will be retried`);
   }
 }

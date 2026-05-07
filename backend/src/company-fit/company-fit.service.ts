@@ -14,6 +14,8 @@ import { EmailMessageRecord } from '../entities/email-message-record.entity';
 import { CompanyFitRecord } from '../entities/company-fit-record.entity';
 import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
 import { IcpConfig } from '../entities/icp-config.entity';
+import { QuerySet } from '../entities/query-set.entity';
+import { ScrapeJob } from '../entities/scrape-job.entity';
 import { computeCompanyFit } from './company-fit.scoring';
 import {
   companyFitJobId,
@@ -66,6 +68,10 @@ export class CompanyFitService implements OnModuleInit {
     private readonly icpConfigs: Repository<IcpConfig>,
     @InjectRepository(EmailMessageRecord)
     private readonly emailRecords: Repository<EmailMessageRecord>,
+    @InjectRepository(QuerySet)
+    private readonly querySets: Repository<QuerySet>,
+    @InjectRepository(ScrapeJob)
+    private readonly scrapeJobs: Repository<ScrapeJob>,
     @InjectQueue(QUEUE_COMPANY_FIT)
     private readonly queue: Queue<CompanyFitQueuePayload>,
     private readonly config: ConfigService,
@@ -379,6 +385,7 @@ export class CompanyFitService implements OnModuleInit {
     for (const domain of domains) {
       await this.enrichDomain(domain, 'batch', {
         force: payload.force ?? false,
+        scrapeJobId: payload.scrapeJobId,
       });
     }
   }
@@ -430,7 +437,11 @@ export class CompanyFitService implements OnModuleInit {
   private async enrichDomain(
     domainInput: string,
     triggerMode: TriggerMode,
-    options: { force: boolean; overrideIcpVersion?: string },
+    options: {
+      force: boolean;
+      overrideIcpVersion?: string;
+      scrapeJobId?: string;
+    },
   ): Promise<void> {
     const now = new Date();
     const domain = canonicalRootDomain(domainInput);
@@ -439,6 +450,7 @@ export class CompanyFitService implements OnModuleInit {
 
     const activeIcp = await this.resolveIcp(options.overrideIcpVersion);
     const icp = this.toIcpShape(activeIcp);
+    const productRubric = await this.resolveProductRubric(options.scrapeJobId);
 
     const skipReason = this.skipReason(domain, icp.excluded_domains);
     if (skipReason) {
@@ -538,6 +550,7 @@ export class CompanyFitService implements OnModuleInit {
       domain,
       companyName,
       icp,
+      productRubric,
       collectors: successfulCollectors,
       conflicts: conflictMessages,
     });
@@ -604,6 +617,32 @@ export class CompanyFitService implements OnModuleInit {
       this.emailContentCollector,
       this.linkIntelCollector,
     ];
+  }
+
+  private async resolveProductRubric(
+    scrapeJobId?: string,
+  ): Promise<Array<{ criterion: string; weight: number }> | undefined> {
+    if (!scrapeJobId) return undefined;
+    const scrapeJob = await this.scrapeJobs.findOne({
+      where: { id: scrapeJobId },
+    });
+    if (!scrapeJob?.querySetId) return undefined;
+    const querySet = await this.querySets.findOne({
+      where: { id: scrapeJob.querySetId },
+    });
+    const rubric = querySet?.icpScoringRubric;
+    if (!Array.isArray(rubric) || rubric.length === 0) return undefined;
+    return rubric
+      .map((row) => ({
+        criterion: String(row?.criterion ?? '').trim(),
+        weight: Number(row?.weight ?? 0),
+      }))
+      .filter(
+        (row) =>
+          row.criterion.length > 0 &&
+          Number.isFinite(row.weight) &&
+          row.weight > 0,
+      );
   }
 
   private async runCollectors(

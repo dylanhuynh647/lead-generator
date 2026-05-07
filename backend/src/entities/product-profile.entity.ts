@@ -33,6 +33,18 @@ export class ProductProfile {
   @Column('text', { array: true, default: '{}' })
   fitKeywords: string[];
 
+  @Column({ type: 'text', nullable: true })
+  pricePerUnit: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  sourcedFrom: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  availableQuantity: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  minimumOrderQuantity: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

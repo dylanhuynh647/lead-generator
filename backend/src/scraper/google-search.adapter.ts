@@ -1,8 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isBlockedContentDomain } from '../common/content-domain-blocklist';
 import { LeadSourceType } from '../entities/enums';
 import { WebsiteAdapter, type WebsiteLeadPayload } from './website.adapter';
-import { SlidingWindowRateLimiter, clampInt } from './rate-limiter.util';
+import {
+  SlidingWindowRateLimiter,
+  clampInt,
+  mapConcurrent,
+} from './rate-limiter.util';
 
 type CustomSearchItem = {
   title?: string;
@@ -48,7 +53,7 @@ export class GoogleSearchAdapter {
       this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_RESULTS'),
       20,
       1,
-      60,
+      100,
     );
   }
 
@@ -64,7 +69,7 @@ export class GoogleSearchAdapter {
   private requestTimeoutMs(): number {
     return clampInt(
       this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_TIMEOUT_MS'),
-      18_000,
+      10_000,
       3_000,
       90_000,
     );
@@ -73,9 +78,18 @@ export class GoogleSearchAdapter {
   private perListingCrawlTimeoutMs(): number {
     return clampInt(
       this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_TIMEOUT_MS'),
-      12_000,
+      6_000,
       2_000,
       60_000,
+    );
+  }
+
+  private crawlConcurrency(): number {
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_CONCURRENCY'),
+      4,
+      1,
+      12,
     );
   }
 
@@ -117,7 +131,7 @@ export class GoogleSearchAdapter {
       'wikipedia.org',
       'reddit.com',
       'quora.com',
-    ].some((domain) => host.includes(domain));
+    ].some((domain) => host.includes(domain)) || isBlockedContentDomain(host);
   }
 
   private extractHost(url: string): string | null {
@@ -204,17 +218,19 @@ export class GoogleSearchAdapter {
       return [];
     }
 
-    const leads: WebsiteLeadPayload[] = [];
-    for (const item of results) {
+    const leads = await mapConcurrent(
+      results,
+      this.crawlConcurrency(),
+      async (item): Promise<WebsiteLeadPayload | null> => {
       const sourceUrl = this.fallbackSourceUrl(item);
-      if (!sourceUrl) continue;
+      if (!sourceUrl) return null;
 
       const website = this.resolveCandidateWebsite(item);
       const companyName = this.toDisplayName(item, sourceUrl);
       const location = undefined;
 
       if (!website) {
-        leads.push({
+        return {
           companyName,
           domain: null,
           emails: [],
@@ -224,8 +240,7 @@ export class GoogleSearchAdapter {
           location,
           sourceType: LeadSourceType.GOOGLE_SEARCH,
           searchQuery: q,
-        });
-        continue;
+        };
       }
 
       const crawled = await withTimeout(
@@ -240,11 +255,10 @@ export class GoogleSearchAdapter {
       ).catch(() => null);
 
       if (crawled) {
-        leads.push(crawled);
-        continue;
+        return crawled;
       }
 
-      leads.push({
+      return {
         companyName,
         domain: null,
         emails: [],
@@ -254,8 +268,9 @@ export class GoogleSearchAdapter {
         location,
         sourceType: LeadSourceType.GOOGLE_SEARCH,
         searchQuery: q,
-      });
-    }
+      };
+      },
+    ).then((rows) => rows.filter((row): row is WebsiteLeadPayload => !!row));
 
     const seen = new Set<string>();
     const deduped: WebsiteLeadPayload[] = [];
@@ -325,20 +340,16 @@ export class GoogleSearchAdapter {
         });
         if (!res.ok) {
           const body = await res.text().catch(() => '');
-          this.logger.warn(
+          throw new Error(
             `Apify Google Search scraper HTTP ${res.status}: ${body.slice(0, 300)}`,
           );
-          return [];
         }
         const data = (await res.json()) as unknown;
         return this.normalizeApifyResults(data);
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(
-        `Apify Google Search scraper request failed: ${message}`,
-      );
-      return [];
+      throw new Error(`Apify Google Search scraper request failed: ${message}`);
     }
   }
 

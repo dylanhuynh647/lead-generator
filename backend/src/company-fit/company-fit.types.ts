@@ -131,6 +131,7 @@ export type IcpConfigShape = {
 
 export type ScoringContext = {
   icp: IcpConfigShape;
+  productRubric?: Array<{ criterion: string; weight: number }>;
   domain: string;
   companyName: string;
   collectors: CollectorResult[];

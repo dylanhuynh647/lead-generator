@@ -38,6 +38,8 @@ Controller: `leads`
 - `POST /leads` - creates a lead.
 - `POST /leads/bulk` - creates multiple leads.
 - `POST /leads/email-drafts` - generates email drafts.
+- `POST /leads/email-test-send` - dry-run test email send for configured test domains only.
+- `POST /leads/apollo-csv` - uploads and ingests Apollo company CSV data.
 - `GET /leads/:id` - fetches a lead.
 - `GET /leads/:id/agent-runs` - lists agent runs for a lead.
 - `POST /leads/:id/re-enrich` - re-enriches a lead.
@@ -52,6 +54,10 @@ Controller: `lists`
 - `GET /lists/:id` - fetches a list.
 - `GET /lists/lead/:leadId` - finds the list for a lead.
 - `POST /lists/:id/items` - adds list items.
+- `PATCH /lists/:id` - updates a list.
+- `DELETE /lists/:id` - deletes a list while keeping underlying leads.
+- `DELETE /lists/:id/items/:leadId` - removes a lead from a list.
+- `PATCH /lists/:id/items/:leadId` - updates list item metadata.
 
 ## Scrape jobs
 
@@ -102,6 +108,21 @@ Controller: `suppression`
 
 - `GET /suppression` - lists suppression entries.
 - `POST /suppression` - creates a suppression entry.
+- `GET /suppression/unsubscribe?email=...` - adds the address to do-not-contact and removes it from existing leads.
+
+## Product families
+
+AI persona targeting recognizes Cleaning, Laundry, Electronics, Gaming, Casual Clothing, Professional Clothing, Footwear, Sports, Home Kitchen, Bedding, Office, Small Appliances, Healthcare, Beauty, Automotive, Food and Beverage, Toys, Furniture, Pets, Farming, Industrial, Software, Services, and General.
+
+## Email and suppression behavior
+
+Draft generation is safe by default:
+
+- Suppressed emails are filtered before draft creation.
+- Recipient-specific unsubscribe links are appended or replaced.
+- `OUTREACH_UNSUBSCRIBE_URL` should use `/suppression/unsubscribe?email={{email}}`.
+- Example unsubscribe URLs are ignored and replaced with the working backend unsubscribe route.
+- `POST /leads/email-test-send` is dry-run only and restricted by `TEST_EMAIL_ALLOWED_DOMAINS`.
 
 ## Environment variables
 
@@ -125,5 +146,14 @@ Common runtime controls:
 - `SCRAPER_MAX_QUERIES_PER_PERSONA`
 - `SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED`
 - `SCRAPER_SEARCH_ENGINE_PROVIDER`
+- `SCRAPE_WORKER_CONCURRENCY`
+- `SCRAPE_WORKER_LOCK_DURATION_MS`
+- `SCRAPE_WORKER_LOCK_RENEW_MS`
+- `SCRAPE_WORKER_STALLED_INTERVAL_MS`
+- `SCRAPE_WORKER_MAX_STALLED_COUNT`
+- `APP_PUBLIC_URL`
+- `PUBLIC_API_URL`
+- `OUTREACH_UNSUBSCRIBE_URL`
+- `TEST_EMAIL_ALLOWED_DOMAINS`
 
 The backend validates required env vars in `src/config/env.validation.ts`.

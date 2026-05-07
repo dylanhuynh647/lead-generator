@@ -66,7 +66,11 @@ export class ListsService {
       description: row.list_description,
       createdAt: row.list_createdAt,
       updatedAt: row.list_updatedAt,
-      itemCount: parseInt(row.itemCount, 10) || 0,
+      itemCount:
+        parseInt(
+          String(row.itemCount ?? row.itemcount ?? row.items_count ?? 0),
+          10,
+        ) || 0,
     }));
   }
 

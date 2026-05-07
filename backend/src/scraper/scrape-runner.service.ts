@@ -791,26 +791,92 @@ export class ScrapeRunnerService {
     profile: ProductProfile | null,
   ): Promise<ScrapeExecutionResult> {
     const payloads = await this.googleSearch.searchToLeads(query);
-    const results = await this.persistLeadsBatch(
-      payloads,
-      profile,
-      scrapeJobId,
-    );
+    const tier2Enabled = this.isTier2Enabled();
+    const directCandidates: WebsiteLeadPayload[] = [];
+    const tier2Candidates: WebsiteLeadPayload[] = [];
+    let tier2SuccessCount = 0;
+    let tier2SkipCount = 0;
 
-    let n = 0;
+    for (const payload of payloads) {
+      if (
+        !this.isCompanyCandidate(payload) ||
+        this.nonCommercialSiteReason(payload, profile)
+      ) {
+        tier2SkipCount++;
+        continue;
+      }
+
+      const businessEmails = filterCompanyBusinessEmails(
+        payload.emails ?? [],
+        payload.domain ?? payload.sourceUrl,
+      );
+      if (businessEmails.length > 0) {
+        directCandidates.push({ ...payload, emails: businessEmails });
+        continue;
+      }
+
+      if (!tier2Enabled) {
+        directCandidates.push(payload);
+        tier2SkipCount++;
+        continue;
+      }
+
+      tier2Candidates.push(payload);
+    }
+
+    let leadsFound = 0;
     let maxScore = 0;
-    for (const result of results) {
-      if (result.persisted) {
-        n++;
+
+    if (tier2Candidates.length > 0) {
+      const agentResults = await mapConcurrent(
+        tier2Candidates,
+        this.tier2Concurrency(),
+        async (payload) => ({
+          payload,
+          result: await this.tier2Agent.run({
+            scrapeJobId,
+            companyUrl: payload.contactUrl || payload.sourceUrl,
+            seed: payload,
+            sourceType: payload.sourceType,
+            profile,
+            persistLead: (nextPayload) =>
+              this.persistLead(nextPayload, profile, scrapeJobId),
+          }),
+        }),
+      );
+
+      for (const { payload, result } of agentResults) {
+        if (result.persisted) {
+          leadsFound++;
+          tier2SuccessCount++;
+          maxScore = Math.max(maxScore, result.score);
+        } else {
+          directCandidates.push(payload);
+          tier2SkipCount++;
+        }
+      }
+    }
+
+    if (directCandidates.length > 0) {
+      const results = await this.persistLeadsBatch(
+        directCandidates,
+        profile,
+        scrapeJobId,
+      );
+
+      for (const result of results) {
+        if (!result.persisted) continue;
+        leadsFound++;
         maxScore = Math.max(maxScore, result.score);
       }
     }
+
     return {
-      leadsFound: n,
+      leadsFound,
       maxScore,
-      tier1SuccessCount: 0,
-      tier2SuccessCount: 0,
-      tier2SkipCount: 0,
+      tier1SuccessCount: Math.max(0, leadsFound - tier2SuccessCount),
+      tier2SuccessCount,
+      tier2SkipCount,
     };
   }
 

@@ -689,4 +689,69 @@ describe('ScrapeRunnerService wholesale fit gates', () => {
       }),
     );
   });
+
+  it('runs Google search candidates without emails through Tier 2 before persisting', async () => {
+    const leads = {
+      create: jest.fn(async (dto) => ({ id: 'lead-id', ...dto })),
+    };
+    const fitVerifier = {
+      beginRun: jest.fn(),
+      verify: jest.fn(),
+    };
+    const googleSearch = {
+      searchToLeads: jest.fn(async () => [
+        {
+          companyName: 'Metro Apparel Wholesale',
+          domain: 'metroapparel.ca',
+          industry: 'Wholesale apparel',
+          initialSummary:
+            'Wholesale apparel distributor supplying dress shirts and professional clothing to retail stores.',
+          sourceUrl: 'https://metroapparel.ca',
+          contactUrl: 'https://metroapparel.ca/contact',
+          emails: [],
+          location: 'Toronto, Ontario, Canada',
+          sourceType: LeadSourceType.GOOGLE_SEARCH,
+          searchQuery: 'button down dress shirts apparel distributors Ontario',
+        },
+      ]),
+    };
+    const tier2Agent = {
+      run: jest.fn(async ({ seed, persistLead }) =>
+        persistLead({
+          ...seed,
+          emails: ['sales@metroapparel.ca'],
+          contactUrl: 'https://metroapparel.ca/contact',
+        }),
+      ),
+    };
+    const profiles = {
+      find: jest.fn(async () => [clothingProfile]),
+    };
+    const runner = new ScrapeRunnerService(
+      {} as never,
+      googleSearch as never,
+      {} as never,
+      leads as never,
+      tier2Agent as never,
+      fitVerifier as never,
+      { get: jest.fn(() => undefined) } as never,
+      profiles as never,
+    );
+
+    const result = await runner.execute({
+      id: 'scrape-job-id',
+      sourceType: LeadSourceType.GOOGLE_SEARCH,
+      query: 'button down dress shirts apparel distributors Ontario',
+    } as never);
+
+    expect(result.leadsFound).toBe(1);
+    expect(result.tier2SuccessCount).toBe(1);
+    expect(tier2Agent.run).toHaveBeenCalledTimes(1);
+    expect(leads.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyName: 'Metro Apparel Wholesale',
+        emails: ['sales@metroapparel.ca'],
+      }),
+    );
+  });
 });

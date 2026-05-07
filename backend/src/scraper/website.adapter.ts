@@ -2,12 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { load } from 'cheerio';
 import { chromium, type Browser } from 'playwright';
+import { isBlockedContentDomain } from '../common/content-domain-blocklist';
 import { filterBusinessEmails } from '../common/email-blocklist';
 import { LeadSourceType } from '../entities/enums';
 import { AiService } from '../ai/ai.service';
 import { ScraperService } from './scraper.service';
 import { parseHtmlPage, sortUrlsByCrawlPriority } from './html.util';
 import { registrableHost, sameRegistrableDomain } from './url.util';
+import { clampInt, mapConcurrent } from './rate-limiter.util';
 
 export type WebsiteLeadPayload = {
   companyName: string;
@@ -27,7 +29,10 @@ export type WebsiteLeadPayload = {
 @Injectable()
 export class WebsiteAdapter {
   private readonly logger = new Logger(WebsiteAdapter.name);
-  private readonly suggestedDomainCache = new Map<string, { domains: string[]; expiresAt: number }>();
+  private readonly suggestedDomainCache = new Map<
+    string,
+    { domains: string[]; expiresAt: number }
+  >();
 
   constructor(
     private readonly scraper: ScraperService,
@@ -36,7 +41,10 @@ export class WebsiteAdapter {
   ) {}
 
   private maxDepth(): number {
-    return Math.max(0, Math.min(6, Number(this.config.get('SCRAPER_CRAWL_DEPTH') ?? 2)));
+    return Math.max(
+      0,
+      Math.min(6, Number(this.config.get('SCRAPER_CRAWL_DEPTH') ?? 2)),
+    );
   }
 
   private normalizeCompanyName(value: string): string {
@@ -59,13 +67,23 @@ export class WebsiteAdapter {
       .filter(Boolean);
     const titlePart =
       titleParts.length > 1
-        ? titleParts.find((part) => !/^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(part)) ??
-          titleParts[0]
+        ? (titleParts.find(
+            (part) =>
+              !/^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(
+                part,
+              ),
+          ) ?? titleParts[0])
         : trimmed;
 
     const cleaned = titlePart
-      .replace(/\s*[\-|–—|:]\s*(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*$/i, '')
-      .replace(/^(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*[\-|–—|:]\s*/i, '')
+      .replace(
+        /\s*[\-|–—|:]\s*(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*$/i,
+        '',
+      )
+      .replace(
+        /^(Home|Official Site|Homepage|Contact Us|About Us|Welcome)\s*[\-|–—|:]\s*/i,
+        '',
+      )
       .replace(/\.(?:com|ca|net|org|io|co|biz|info)\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -93,21 +111,40 @@ export class WebsiteAdapter {
     const normalized = this.normalizeCompanyName(candidate);
     const lower = normalized.toLowerCase();
     if (!lower || lower.length < 2) return -100;
-    if (/^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(lower)) return -50;
-    if (/(near me|search result|directory|best .* in|top .* in)/i.test(lower)) return -40;
+    if (
+      /^(home|welcome|contact|about|products|services|shop|store|blog|news)$/i.test(
+        lower,
+      )
+    )
+      return -50;
+    if (/(near me|search result|directory|best .* in|top .* in)/i.test(lower))
+      return -40;
 
     let score = 0;
-    if (/\b(inc|llc|ltd|limited|corp|corporation|company|co\.|group|solutions|systems|services)\b/i.test(normalized)) {
+    if (
+      /\b(inc|llc|ltd|limited|corp|corporation|company|co\.|group|solutions|systems|services)\b/i.test(
+        normalized,
+      )
+    ) {
       score += 8;
     }
-    if (candidate.includes('|') || candidate.includes(' - ') || candidate.includes(' – ') || candidate.includes(' — ')) {
+    if (
+      candidate.includes('|') ||
+      candidate.includes(' - ') ||
+      candidate.includes(' – ') ||
+      candidate.includes(' — ')
+    ) {
       score -= 4;
     }
     if (normalized.split(/\s+/).length > 7) score -= 8;
 
     try {
-      const hostLabel = new URL(siteRoot).hostname.replace(/^www\./i, '').split('.')[0].toLowerCase();
-      if (hostLabel && lower.includes(hostLabel.replace(/[-_]+/g, ' '))) score += 6;
+      const hostLabel = new URL(siteRoot).hostname
+        .replace(/^www\./i, '')
+        .split('.')[0]
+        .toLowerCase();
+      if (hostLabel && lower.includes(hostLabel.replace(/[-_]+/g, ' ')))
+        score += 6;
     } catch {
       // Keep metadata-only score when URL parsing fails.
     }
@@ -115,7 +152,11 @@ export class WebsiteAdapter {
     return score;
   }
 
-  private resolveCompanyName(candidates: string[], siteRoot: string, fallback: string): string {
+  private resolveCompanyName(
+    candidates: string[],
+    siteRoot: string,
+    fallback: string,
+  ): string {
     const ranked = candidates
       .map((candidate) => ({
         value: this.normalizeCompanyName(candidate),
@@ -128,23 +169,42 @@ export class WebsiteAdapter {
   }
 
   private maxPages(): number {
-    return Math.max(1, Math.min(80, Number(this.config.get('SCRAPER_WEBSITE_MAX_PAGES') ?? 3)));
+    return Math.max(
+      1,
+      Math.min(80, Number(this.config.get('SCRAPER_WEBSITE_MAX_PAGES') ?? 2)),
+    );
   }
 
   private navTimeout(): number {
-    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 20_000);
+    return Number(this.config.get('SCRAPER_PLAYWRIGHT_TIMEOUT_MS') ?? 8_000);
   }
 
   private perSeedTimeoutMs(): number {
-    return Number(this.config.get('SCRAPER_PER_SEED_TIMEOUT_MS') ?? 12_000);
+    return Number(this.config.get('SCRAPER_PER_SEED_TIMEOUT_MS') ?? 6_000);
+  }
+
+  private seedCrawlConcurrency(): number {
+    return clampInt(
+      this.config.get('SCRAPER_SEED_CRAWL_CONCURRENCY'),
+      8,
+      1,
+      12,
+    );
   }
 
   private maxDiscoveredDomains(): number {
-    return Math.max(1, Math.min(12, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 5)));
+    return Math.max(
+      1,
+      Math.min(20, Number(this.config.get('SCRAPER_QUERY_MAX_DOMAINS') ?? 4)),
+    );
   }
 
   private searchEngineProvider(): 'duckduckgo' | 'google' {
-    const raw = (this.config.get<string>('SCRAPER_SEARCH_ENGINE_PROVIDER') ?? 'duckduckgo').trim().toLowerCase();
+    const raw = (
+      this.config.get<string>('SCRAPER_SEARCH_ENGINE_PROVIDER') ?? 'duckduckgo'
+    )
+      .trim()
+      .toLowerCase();
     return raw === 'google' ? 'google' : 'duckduckgo';
   }
 
@@ -153,7 +213,10 @@ export class WebsiteAdapter {
   }
 
   private apifyGoogleSearchActorId(): string {
-    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ?? 'apify/google-search-scraper').trim();
+    return (
+      this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ??
+      'apify/google-search-scraper'
+    ).trim();
   }
 
   private domainAiTopUpThreshold(): number {
@@ -161,13 +224,16 @@ export class WebsiteAdapter {
       0,
       Math.min(
         this.maxDiscoveredDomains(),
-        Number(this.config.get('SCRAPER_AI_DOMAIN_TOPUP_THRESHOLD') ?? 3),
+        Number(this.config.get('SCRAPER_AI_DOMAIN_TOPUP_THRESHOLD') ?? 0),
       ),
     );
   }
 
   private aiDomainSuggestionCacheTtlMs(): number {
-    return Math.max(0, Number(this.config.get('SCRAPER_AI_DOMAIN_CACHE_TTL_MS') ?? 300_000));
+    return Math.max(
+      0,
+      Number(this.config.get('SCRAPER_AI_DOMAIN_CACHE_TTL_MS') ?? 300_000),
+    );
   }
 
   private normalizeDomainSuggestionKey(query: string): string {
@@ -195,7 +261,11 @@ export class WebsiteAdapter {
     });
   }
 
-  private async fetchWithRetry(url: string, init: RequestInit, attempts = 2): Promise<Response> {
+  private async fetchWithRetry(
+    url: string,
+    init: RequestInit,
+    attempts = 2,
+  ): Promise<Response> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
@@ -232,12 +302,16 @@ export class WebsiteAdapter {
       );
       return [];
     }
-    const out: WebsiteLeadPayload[] = [];
-    for (const seed of seeds) {
+    const rows = await mapConcurrent(
+      seeds,
+      this.seedCrawlConcurrency(),
+      async (seed): Promise<WebsiteLeadPayload | null> => {
       const compliance = await this.scraper.isWebsiteCrawlAllowed(seed);
       if (!compliance.allowed) {
-        this.logger.debug(`Skipping discovered domain (${compliance.reason}): ${seed}`);
-        continue;
+        this.logger.debug(
+          `Skipping discovered domain (${compliance.reason}): ${seed}`,
+        );
+        return null;
       }
 
       let payload: WebsiteLeadPayload | null = null;
@@ -257,20 +331,35 @@ export class WebsiteAdapter {
       if (!payload) {
         payload = this.buildFallbackSeedPayload(seed, raw);
       }
-      if (payload) out.push(payload);
-    }
-    return out;
+      return payload;
+      },
+    );
+    return rows.filter((payload): payload is WebsiteLeadPayload => !!payload);
   }
 
-  private buildFallbackSeedPayload(seed: string, searchQuery: string): WebsiteLeadPayload | null {
+  private discoveryTimeoutMs(): number {
+    return Math.max(
+      2_000,
+      Math.min(
+        20_000,
+        Number(this.config.get('SCRAPER_DISCOVERY_TIMEOUT_MS') ?? 6_000),
+      ),
+    );
+  }
+
+  private buildFallbackSeedPayload(
+    seed: string,
+    searchQuery: string,
+  ): WebsiteLeadPayload | null {
     try {
       const u = new URL(seed);
       const host = u.hostname.replace(/^www\./i, '');
       const domain = registrableHost(seed) || host || null;
-      const companyName = (domain ?? host)
-        .replace(/\.[a-z]{2,}$/i, '')
-        .replace(/[.-]+/g, ' ')
-        .trim() || host;
+      const companyName =
+        (domain ?? host)
+          .replace(/\.[a-z]{2,}$/i, '')
+          .replace(/[.-]+/g, ' ')
+          .trim() || host;
 
       return {
         companyName: this.normalizeCompanyName(companyName),
@@ -297,13 +386,17 @@ export class WebsiteAdapter {
 
   private async discoverDomainSeeds(query: string): Promise<string[]> {
     const normalizedQuery = query.toLowerCase();
-    const isMassMarketApparel = /(shirt|t-?shirt|apparel|clothing|garment|uniform|dress shirt|button\s*down)/i.test(
-      normalizedQuery,
-    );
+    const isMassMarketApparel =
+      /(shirt|t-?shirt|apparel|clothing|garment|uniform|dress shirt|button\s*down)/i.test(
+        normalizedQuery,
+      );
 
     const prependHints = (q: string): string => {
       if (!isMassMarketApparel) return q;
-      const hasChannelHint = /(wholesale|distributor|supplier|private label|value apparel|discount)/i.test(q);
+      const hasChannelHint =
+        /(wholesale|distributor|supplier|private label|value apparel|discount)/i.test(
+          q,
+        );
       if (hasChannelHint) return q;
       return `${q} wholesale distributor private label value apparel`;
     };
@@ -332,7 +425,10 @@ export class WebsiteAdapter {
       const cachedDomains = this.getCachedDomainSuggestions(aiSeedQuery);
       const aiDomains =
         cachedDomains ??
-        (await this.ai.suggestProspectDomains(aiSeedQuery, this.maxDiscoveredDomains()));
+        (await this.ai.suggestProspectDomains(
+          aiSeedQuery,
+          this.maxDiscoveredDomains(),
+        ));
       if (!cachedDomains) {
         this.setCachedDomainSuggestions(aiSeedQuery, aiDomains);
       }
@@ -343,7 +439,10 @@ export class WebsiteAdapter {
         .map((d) => `https://${d}/`);
 
       if (aiSeeds.length > 0) {
-        const merged = Array.from(new Set([...aiSeeds, ...seeds])).slice(0, this.maxDiscoveredDomains());
+        const merged = Array.from(new Set([...aiSeeds, ...seeds])).slice(
+          0,
+          this.maxDiscoveredDomains(),
+        );
         seeds = merged;
         await this.scraper.addComplianceDecision(
           `search:${query}`,
@@ -353,7 +452,9 @@ export class WebsiteAdapter {
       }
     }
 
-    this.logger.log(`Discovered ${seeds.length} candidate domains for query: ${query}`);
+    this.logger.log(
+      `Discovered ${seeds.length} candidate domains for query: ${query}`,
+    );
     if (seeds.length > 0) {
       await this.scraper.addComplianceDecision(
         `search:${query}`,
@@ -373,18 +474,22 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`DuckDuckGo discovery failed (network) for query "${query}": ${message}`);
+      this.logger.warn(
+        `DuckDuckGo discovery failed (network) for query "${query}": ${message}`,
+      );
       return [];
     }
 
     if (!res.ok) {
-      this.logger.warn(`DuckDuckGo discovery failed (${res.status}) for query: ${query}`);
+      this.logger.warn(
+        `DuckDuckGo discovery failed (${res.status}) for query: ${query}`,
+      );
       return [];
     }
 
@@ -402,14 +507,22 @@ export class WebsiteAdapter {
     const hosts = new Set<string>();
     const seeds: string[] = [];
     const actorPath = this.apifyGoogleSearchActorId().replace(/\//g, '~');
-    const apiUrl = new URL(`https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`);
+    const apiUrl = new URL(
+      `https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`,
+    );
     apiUrl.searchParams.set('token', apifyToken);
     apiUrl.searchParams.set('clean', 'true');
     apiUrl.searchParams.set('format', 'json');
 
     const input = {
       queries: query,
-      maxPagesPerQuery: Math.max(1, Math.min(5, Number(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES') ?? 2))),
+      maxPagesPerQuery: Math.max(
+        1,
+        Math.min(
+          5,
+          Number(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES') ?? 2),
+        ),
+      ),
       resultsPerPage: Math.max(1, Math.min(10, max)),
       mobileResults: false,
       includeUnfilteredResults: false,
@@ -428,13 +541,15 @@ export class WebsiteAdapter {
           },
           body: JSON.stringify(input),
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
       if (!res.ok) {
         const body = await res.text().catch(() => '');
-        this.logger.warn(`Apify Google search scraper failed (${res.status}) for query "${query}": ${body.slice(0, 200)}`);
+        this.logger.warn(
+          `Apify Google search scraper failed (${res.status}) for query "${query}": ${body.slice(0, 200)}`,
+        );
         return [];
       }
 
@@ -461,11 +576,19 @@ export class WebsiteAdapter {
       }
 
       for (const href of candidateUrls) {
-        const resolved = this.resolveSearchResultUrl(href, 'https://www.google.com');
+        const resolved = this.resolveSearchResultUrl(
+          href,
+          'https://www.google.com',
+        );
         if (!resolved) continue;
 
         const host = registrableHost(resolved);
-        if (!host || hosts.has(host) || this.isExcludedDiscoveryHost(host) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+        if (
+          !host ||
+          hosts.has(host) ||
+          this.isExcludedDiscoveryHost(host) ||
+          !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)
+        ) {
           continue;
         }
 
@@ -474,7 +597,9 @@ export class WebsiteAdapter {
         if (seeds.length >= max) break;
       }
     } catch (err) {
-      this.logger.warn(`Apify Google search scraper request failed for query "${query}": ${String(err)}`);
+      this.logger.warn(
+        `Apify Google search scraper request failed for query "${query}": ${String(err)}`,
+      );
     }
 
     return seeds;
@@ -488,7 +613,7 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -509,7 +634,7 @@ export class WebsiteAdapter {
         {
           headers: { 'User-Agent': this.scraper.getUserAgent() },
           redirect: 'follow',
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(this.discoveryTimeoutMs()),
         },
         2,
       );
@@ -520,10 +645,19 @@ export class WebsiteAdapter {
       const seeds: string[] = [];
       const max = this.maxDiscoveredDomains();
       for (const raw of urls) {
-        const resolved = this.resolveSearchResultUrl(raw, 'https://www.bing.com');
+        const resolved = this.resolveSearchResultUrl(
+          raw,
+          'https://www.bing.com',
+        );
         if (!resolved) continue;
         const host = registrableHost(resolved);
-          if (!host || hosts.has(host) || this.isExcludedDiscoveryHost(host) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) continue;
+        if (
+          !host ||
+          hosts.has(host) ||
+          this.isExcludedDiscoveryHost(host) ||
+          !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)
+        )
+          continue;
         hosts.add(host);
         seeds.push(`https://${host}/`);
         if (seeds.length >= max) break;
@@ -545,7 +679,8 @@ export class WebsiteAdapter {
       const resolved = this.resolveSearchResultUrl(href, baseUrl);
       if (!resolved) return;
       const host = registrableHost(resolved);
-        if (!host || hosts.has(host) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) return;
+      if (!host || hosts.has(host) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host))
+        return;
       if (this.isExcludedDiscoveryHost(host)) return;
       hosts.add(host);
       seeds.push(`https://${host}/`);
@@ -561,10 +696,17 @@ export class WebsiteAdapter {
   }
 
   private isExcludedDiscoveryHost(host: string): boolean {
+    if (isBlockedContentDomain(host)) return true;
     if (/(^|\.)dictionary\./i.test(host)) return true;
     if (/(^|\.)thesaurus\./i.test(host)) return true;
-    if (/(dictionary|thesaurus|definitions|definition|wordfinder|wordnik|vocabulary)/i.test(host)) return true;
-    if (/(clinic|hospital|healthsystem|medical|pharma)/i.test(host)) return true;
+    if (
+      /(dictionary|thesaurus|definitions|definition|wordfinder|wordnik|vocabulary)/i.test(
+        host,
+      )
+    )
+      return true;
+    if (/(clinic|hospital|healthsystem|medical|pharma)/i.test(host))
+      return true;
     if (/(zmenu|menuwithprice|allmenus|menuism)/i.test(host)) return true;
 
     const blocked = [
@@ -642,7 +784,10 @@ export class WebsiteAdapter {
     return blocked.some((b) => host.includes(b));
   }
 
-  private resolveSearchResultUrl(href: string, baseUrl = 'https://duckduckgo.com'): string | null {
+  private resolveSearchResultUrl(
+    href: string,
+    baseUrl = 'https://duckduckgo.com',
+  ): string | null {
     try {
       const direct = new URL(href, baseUrl);
       const uddg = direct.searchParams.get('uddg');
@@ -676,7 +821,11 @@ export class WebsiteAdapter {
     const sourceType = options?.sourceType ?? LeadSourceType.WEBSITE;
     let seed: URL;
     try {
-      seed = new URL(seedInput.trim().includes('://') ? seedInput.trim() : `https://${seedInput.trim()}`);
+      seed = new URL(
+        seedInput.trim().includes('://')
+          ? seedInput.trim()
+          : `https://${seedInput.trim()}`,
+      );
     } catch {
       this.logger.warn(`Invalid website seed: ${seedInput}`);
       return null;
@@ -684,7 +833,9 @@ export class WebsiteAdapter {
 
     const compliance = await this.scraper.isWebsiteCrawlAllowed(seed.href);
     if (!compliance.allowed) {
-      this.logger.warn(`Policy check blocked website crawl (${compliance.reason}): ${seed.href}`);
+      this.logger.warn(
+        `Policy check blocked website crawl (${compliance.reason}): ${seed.href}`,
+      );
       return null;
     }
 
@@ -710,7 +861,9 @@ export class WebsiteAdapter {
         page.setDefaultTimeout(this.navTimeout());
 
         const visited = new Set<string>();
-        const queue: { url: string; depth: number }[] = [{ url: seed.href, depth: 0 }];
+        const queue: { url: string; depth: number }[] = [
+          { url: seed.href, depth: 0 },
+        ];
         let pages = 0;
         let consecutiveHttpFailures = 0;
         const maxP = this.maxPages();
@@ -737,7 +890,9 @@ export class WebsiteAdapter {
               consecutiveHttpFailures += 1;
               this.logger.debug(`HTTP ${res?.status()}: ${next.url}`);
               if (consecutiveHttpFailures >= 3) {
-                this.logger.debug(`Stopping crawl for seed after repeated HTTP failures: ${seed.href}`);
+                this.logger.debug(
+                  `Stopping crawl for seed after repeated HTTP failures: ${seed.href}`,
+                );
                 break;
               }
               continue;
@@ -752,7 +907,8 @@ export class WebsiteAdapter {
 
             for (const em of parsed.emails) {
               const lower = em.toLowerCase();
-              if (!emailFirstSeen.has(lower)) emailFirstSeen.set(lower, next.url);
+              if (!emailFirstSeen.has(lower))
+                emailFirstSeen.set(lower, next.url);
             }
             for (const c of parsed.contactHrefs) {
               contactCandidates.add(c);
@@ -760,16 +916,18 @@ export class WebsiteAdapter {
 
             pages++;
             if (next.depth < maxD) {
-              const candidates = sortUrlsByCrawlPriority([...new Set(parsed.internalHrefs)]).filter(
-                (u) => !visited.has(this.normalizeVisitedKey(u)),
-              );
+              const candidates = sortUrlsByCrawlPriority([
+                ...new Set(parsed.internalHrefs),
+              ]).filter((u) => !visited.has(this.normalizeVisitedKey(u)));
               for (const href of candidates) {
                 if (!sameRegistrableDomain(href, siteRoot)) continue;
                 queue.push({ url: href, depth: next.depth + 1 });
               }
             }
           } catch (err) {
-            this.logger.warn(`Page error ${next.url}: ${err instanceof Error ? err.message : err}`);
+            this.logger.warn(
+              `Page error ${next.url}: ${err instanceof Error ? err.message : err}`,
+            );
           }
         }
       } finally {
@@ -779,12 +937,19 @@ export class WebsiteAdapter {
       const emails = filterBusinessEmails([...emailFirstSeen.keys()]);
       const contactUrl = this.pickContactUrl(contactCandidates, siteRoot);
       if (emails.length === 0 && !contactUrl) {
-        this.logger.debug(`No direct contact artifacts found for ${siteRoot}; storing basic lead data.`);
+        this.logger.debug(
+          `No direct contact artifacts found for ${siteRoot}; storing basic lead data.`,
+        );
       }
 
       const consentBasisUrl =
-        emails.length > 0 ? this.pickConsentUrl(emailFirstSeen, emails, siteRoot) : (contactUrl ?? siteRoot);
-      const fallbackCompanyName = new URL(siteRoot).hostname.replace(/^www\./, '');
+        emails.length > 0
+          ? this.pickConsentUrl(emailFirstSeen, emails, siteRoot)
+          : (contactUrl ?? siteRoot);
+      const fallbackCompanyName = new URL(siteRoot).hostname.replace(
+        /^www\./,
+        '',
+      );
       const companyName = this.resolveCompanyName(
         [options?.companyNameHint ?? '', ...companyNameCandidates],
         siteRoot,
@@ -835,7 +1000,9 @@ export class WebsiteAdapter {
       const src = emailFirstSeen.get(em.toLowerCase());
       if (src) pages.add(src);
     }
-    const ranked = [...pages].sort((a, b) => this.pathRank(a) - this.pathRank(b));
+    const ranked = [...pages].sort(
+      (a, b) => this.pathRank(a) - this.pathRank(b),
+    );
     return ranked[0] ?? siteRoot;
   }
 
@@ -851,14 +1018,22 @@ export class WebsiteAdapter {
     }
   }
 
-  private pickContactUrl(candidates: Set<string>, siteRoot: string): string | undefined {
+  private pickContactUrl(
+    candidates: Set<string>,
+    siteRoot: string,
+  ): string | undefined {
     if (!candidates.size) return undefined;
-    const ranked = [...candidates].sort((a, b) => this.pathRank(a) - this.pathRank(b));
+    const ranked = [...candidates].sort(
+      (a, b) => this.pathRank(a) - this.pathRank(b),
+    );
     return ranked[0] ?? siteRoot;
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let handle: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);

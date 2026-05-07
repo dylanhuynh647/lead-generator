@@ -28,6 +28,12 @@ Thumbs.db
 coverage/
 .nyc_output/
 
+# Uploaded/local data
+backend/data/apollo_csv/**/*.csv
+backend/data/apollo_csv/**/*
+!backend/data/apollo_csv/**/
+!backend/data/apollo_csv/**/.gitkeep
+
 # Misc
 *.tsbuildinfo
 .turbo

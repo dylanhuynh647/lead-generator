@@ -57,7 +57,10 @@ export class ProductProfileController {
   }
 
   @Post('query-sets/:id/regenerate')
-  regenerateQuerySet(@Param('id') id: string, @Body() dto: RegenerateQuerySetDto) {
+  regenerateQuerySet(
+    @Param('id') id: string,
+    @Body() dto: RegenerateQuerySetDto,
+  ) {
     return this.service.regenerateQuerySet(id, dto);
   }
 

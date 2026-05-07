@@ -6,11 +6,19 @@ const LOCKED_AI_BACKUP_MODEL = 'openrouter/free';
 const DEFAULT_AI_BASE_URL = 'https://openrouter.ai/api/v1';
 
 export function resolveOpenRouterApiKey(config: ConfigService): string {
-  return (config.get<string>('OPENROUTER_API_KEY') ?? config.get<string>('AI_API_KEY') ?? '').trim();
+  return (
+    config.get<string>('OPENROUTER_API_KEY') ??
+    config.get<string>('AI_API_KEY') ??
+    ''
+  ).trim();
 }
 
 export function resolveAiBaseUrl(config: ConfigService): string {
-  const raw = (config.get<string>('OPENROUTER_BASE_URL') ?? config.get<string>('AI_BASE_URL') ?? DEFAULT_AI_BASE_URL).trim();
+  const raw = (
+    config.get<string>('OPENROUTER_BASE_URL') ??
+    config.get<string>('AI_BASE_URL') ??
+    DEFAULT_AI_BASE_URL
+  ).trim();
 
   const normalized = raw.replace(/\/$/, '');
   return /\/v1$/i.test(normalized) ? normalized : `${normalized}/v1`;

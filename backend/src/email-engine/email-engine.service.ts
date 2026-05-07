@@ -1,15 +1,26 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
-import { AddressObject, Attachment, EmailAddress, ParsedMail, simpleParser } from 'mailparser';
+import {
+  AddressObject,
+  Attachment,
+  EmailAddress,
+  ParsedMail,
+  simpleParser,
+} from 'mailparser';
 import TurndownService = require('turndown');
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { EmailEngineJob } from '../entities/email-engine-job.entity';
 import { EmailMessageRecord } from '../entities/email-message-record.entity';
-import { EmailEngineJobMode, EmailEngineJobStatus, EmailSourceType } from '../entities/enums';
+import { EmailEngineJobMode, EmailEngineJobStatus } from '../entities/enums';
 import { EmailBatchScrapeDto } from './dto/email-batch-scrape.dto';
 import { EmailCrawlDto } from './dto/email-crawl.dto';
 import { EmailMapDto } from './dto/email-map.dto';
@@ -17,8 +28,15 @@ import { EmailRecordQueryDto } from './dto/email-record-query.dto';
 import { EmailSourceDto } from './dto/email-source.dto';
 import { EmailAdapterFactory } from './adapters/adapter.factory';
 import { RawEmailMessage } from './adapters/source-adapter.interface';
-import { QUEUE_EMAIL_ENGINE, EmailEngineQueuePayload } from './email-engine.queue';
-import { companyFitJobId, CompanyFitQueuePayload, QUEUE_COMPANY_FIT } from '../company-fit/company-fit.queue';
+import {
+  QUEUE_EMAIL_ENGINE,
+  EmailEngineQueuePayload,
+} from './email-engine.queue';
+import {
+  companyFitJobId,
+  CompanyFitQueuePayload,
+  QUEUE_COMPANY_FIT,
+} from '../company-fit/company-fit.queue';
 import {
   CrawlJobConfig,
   EmailAddressRef,
@@ -57,7 +75,10 @@ type DiscoveryResult = {
 @Injectable()
 export class EmailEngineService {
   private readonly logger = new Logger(EmailEngineService.name);
-  private readonly markdown = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-' });
+  private readonly markdown = new TurndownService({
+    headingStyle: 'atx',
+    bulletListMarker: '-',
+  });
 
   constructor(
     private readonly configService: ConfigService,
@@ -120,12 +141,19 @@ export class EmailEngineService {
     return this.toJobResponse(saved);
   }
 
-  async batchScrape(dto: EmailBatchScrapeDto): Promise<Record<string, unknown>> {
+  async batchScrape(
+    dto: EmailBatchScrapeDto,
+  ): Promise<Record<string, unknown>> {
     const config = this.normalizeConfig(dto);
 
     if (dto.message_ids.length <= 100) {
       const source = this.normalizeSource(dto.source);
-      const records = await this.scrapeMessageList(source, dto.message_ids, dto.provider_message_keys ?? [], config);
+      const records = await this.scrapeMessageList(
+        source,
+        dto.message_ids,
+        dto.provider_message_keys ?? [],
+        config,
+      );
       return {
         status: 'completed',
         mode: EmailEngineJobMode.BATCH_SCRAPE,
@@ -174,7 +202,10 @@ export class EmailEngineService {
     const row = await this.jobs.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Email engine job not found');
 
-    if (row.status === EmailEngineJobStatus.RUNNING || row.status === EmailEngineJobStatus.QUEUED) {
+    if (
+      row.status === EmailEngineJobStatus.RUNNING ||
+      row.status === EmailEngineJobStatus.QUEUED
+    ) {
       row.status = EmailEngineJobStatus.PAUSED;
       await this.jobs.save(row);
     }
@@ -207,7 +238,9 @@ export class EmailEngineService {
     return this.toJobResponse(row);
   }
 
-  async listRecords(query: EmailRecordQueryDto): Promise<Record<string, unknown>> {
+  async listRecords(
+    query: EmailRecordQueryDto,
+  ): Promise<Record<string, unknown>> {
     const limit = query.limit ?? 200;
     const rows = await this.records.find({
       order: { timestampReceived: 'DESC' },
@@ -216,15 +249,16 @@ export class EmailEngineService {
 
     const filtered = rows.filter((row) => {
       if (query.sender) {
-        const sender = String((row.sender?.address ?? '')).toLowerCase();
+        const sender = String(row.sender?.address ?? '').toLowerCase();
         if (!sender.includes(query.sender.toLowerCase())) return false;
       }
       if (query.domain) {
-        const sender = String((row.sender?.address ?? '')).toLowerCase();
+        const sender = String(row.sender?.address ?? '').toLowerCase();
         if (!sender.endsWith(`@${query.domain.toLowerCase()}`)) return false;
       }
       if (query.thread_id && row.threadId !== query.thread_id) return false;
-      if (query.intent_label && !row.intentLabels.includes(query.intent_label)) return false;
+      if (query.intent_label && !row.intentLabels.includes(query.intent_label))
+        return false;
 
       const received = row.timestampReceived?.getTime() ?? 0;
       if (query.start) {
@@ -251,7 +285,10 @@ export class EmailEngineService {
       return;
     }
 
-    if (row.status === EmailEngineJobStatus.CANCELLED || row.status === EmailEngineJobStatus.COMPLETED) {
+    if (
+      row.status === EmailEngineJobStatus.CANCELLED ||
+      row.status === EmailEngineJobStatus.COMPLETED
+    ) {
       return;
     }
 
@@ -293,7 +330,10 @@ export class EmailEngineService {
 
     while (cursor < pending.length) {
       row = await this.mustGetJob(jobId);
-      if (row.status === EmailEngineJobStatus.PAUSED || row.status === EmailEngineJobStatus.CANCELLED) {
+      if (
+        row.status === EmailEngineJobStatus.PAUSED ||
+        row.status === EmailEngineJobStatus.CANCELLED
+      ) {
         return;
       }
 
@@ -311,13 +351,19 @@ export class EmailEngineService {
 
       try {
         const adapter = this.adapterFactory.resolve(source.type);
-        const raw = await this.fetchWithBackoff(source, next.provider_message_key, adapter.fetchRawMessage.bind(adapter));
+        const raw = await this.fetchWithBackoff(
+          source,
+          next.provider_message_key,
+          adapter.fetchRawMessage.bind(adapter),
+        );
         await this.extractAndStore(raw, this.storageConfig(row.config));
         row.completed += 1;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         row.failed += 1;
-        this.logger.warn(`Email crawl failed for ${next.message_id}: ${message}`);
+        this.logger.warn(
+          `Email crawl failed for ${next.message_id}: ${message}`,
+        );
       }
 
       row.creditsUsed += 1;
@@ -343,19 +389,30 @@ export class EmailEngineService {
     }
 
     const data = (row.data ?? {}) as Record<string, unknown>;
-    const messageIds = Array.isArray(data.message_ids) ? data.message_ids.map(String) : [];
-    const providerKeys = Array.isArray(data.provider_message_keys) ? data.provider_message_keys.map(String) : [];
+    const messageIds = Array.isArray(data.message_ids)
+      ? data.message_ids.map(String)
+      : [];
+    const providerKeys = Array.isArray(data.provider_message_keys)
+      ? data.provider_message_keys.map(String)
+      : [];
 
     const adapter = this.adapterFactory.resolve(source.type);
     const resolvedProviderKeys =
       providerKeys.length === messageIds.length
         ? providerKeys
-        : await this.resolveProviderKeys(source, messageIds, adapter.map.bind(adapter));
+        : await this.resolveProviderKeys(
+            source,
+            messageIds,
+            adapter.map.bind(adapter),
+          );
 
     let cursor = this.cursorFromJobData(row);
     while (cursor < messageIds.length) {
       row = await this.mustGetJob(jobId);
-      if (row.status === EmailEngineJobStatus.PAUSED || row.status === EmailEngineJobStatus.CANCELLED) {
+      if (
+        row.status === EmailEngineJobStatus.PAUSED ||
+        row.status === EmailEngineJobStatus.CANCELLED
+      ) {
         return;
       }
 
@@ -365,13 +422,20 @@ export class EmailEngineService {
         row.creditsUsed += 1;
         cursor += 1;
         row.data = this.withCursor(row.data, cursor);
-        row.estimatedCompletion = this.estimateCompletion(row, messageIds.length);
+        row.estimatedCompletion = this.estimateCompletion(
+          row,
+          messageIds.length,
+        );
         await this.jobs.save(row);
         continue;
       }
 
       try {
-        const raw = await this.fetchWithBackoff(source, providerMessageKey, adapter.fetchRawMessage.bind(adapter));
+        const raw = await this.fetchWithBackoff(
+          source,
+          providerMessageKey,
+          adapter.fetchRawMessage.bind(adapter),
+        );
         await this.extractAndStore(raw, this.storageConfig(row.config));
         row.completed += 1;
       } catch {
@@ -408,7 +472,9 @@ export class EmailEngineService {
       const source = this.normalizeSource(sourceDto);
       try {
         const adapter = this.adapterFactory.resolve(source.type);
-        const incrementalAfter = incremental ? await this.getIncrementalAfter(source, config) : null;
+        const incrementalAfter = incremental
+          ? await this.getIncrementalAfter(source, config)
+          : null;
         const records = await adapter.map({
           source,
           config: this.adapterConfig(config),
@@ -424,7 +490,8 @@ export class EmailEngineService {
           }
           seen.add(key);
 
-          const aliasGroup = aliasGroups.get(record.message_id) ?? new Set<string>();
+          const aliasGroup =
+            aliasGroups.get(record.message_id) ?? new Set<string>();
           aliasGroup.add(record.source_account);
           aliasGroups.set(record.message_id, aliasGroup);
           queue.push(record);
@@ -438,13 +505,19 @@ export class EmailEngineService {
     }
 
     queue.sort((a, b) => {
-      if (b.priority_score !== a.priority_score) return b.priority_score - a.priority_score;
-      if (b.thread_depth !== a.thread_depth) return b.thread_depth - a.thread_depth;
+      if (b.priority_score !== a.priority_score)
+        return b.priority_score - a.priority_score;
+      if (b.thread_depth !== a.thread_depth)
+        return b.thread_depth - a.thread_depth;
       return Date.parse(b.timestamp) - Date.parse(a.timestamp);
     });
 
-    const capped = config.maxMessages ? queue.slice(0, config.maxMessages) : queue;
-    const aliasesDetected = Array.from(aliasGroups.values()).filter((group) => group.size > 1).length;
+    const capped = config.maxMessages
+      ? queue.slice(0, config.maxMessages)
+      : queue;
+    const aliasesDetected = Array.from(aliasGroups.values()).filter(
+      (group) => group.size > 1,
+    ).length;
 
     return {
       queue: capped,
@@ -464,14 +537,22 @@ export class EmailEngineService {
     const keys =
       providerKeys.length === messageIds.length
         ? providerKeys
-        : await this.resolveProviderKeys(source, messageIds, adapter.map.bind(adapter));
+        : await this.resolveProviderKeys(
+            source,
+            messageIds,
+            adapter.map.bind(adapter),
+          );
 
     const out: EmailRecordOutput[] = [];
     for (let i = 0; i < messageIds.length; i += 1) {
       const providerMessageKey = keys[i] ?? null;
       if (!providerMessageKey) continue;
 
-      const raw = await this.fetchWithBackoff(source, providerMessageKey, adapter.fetchRawMessage.bind(adapter));
+      const raw = await this.fetchWithBackoff(
+        source,
+        providerMessageKey,
+        adapter.fetchRawMessage.bind(adapter),
+      );
       const extracted = await this.extractAndStore(raw, config);
       out.push(extracted);
     }
@@ -481,7 +562,11 @@ export class EmailEngineService {
   private async resolveProviderKeys(
     source: EmailSourceConfig,
     messageIds: string[],
-    mapFn: (input: { source: EmailSourceConfig; config: CrawlJobConfig; incrementalAfter?: Date | null }) => Promise<EmailMapRecord[]>,
+    mapFn: (input: {
+      source: EmailSourceConfig;
+      config: CrawlJobConfig;
+      incrementalAfter?: Date | null;
+    }) => Promise<EmailMapRecord[]>,
   ): Promise<string[]> {
     const listed = await mapFn({
       source,
@@ -505,7 +590,10 @@ export class EmailEngineService {
   private async fetchWithBackoff(
     source: EmailSourceConfig,
     providerMessageKey: string,
-    fetchFn: (input: { source: EmailSourceConfig; providerMessageKey: string }) => Promise<RawEmailMessage>,
+    fetchFn: (input: {
+      source: EmailSourceConfig;
+      providerMessageKey: string;
+    }) => Promise<RawEmailMessage>,
   ): Promise<RawEmailMessage> {
     const delays = [0, 1000, 2000, 4000, 8000];
     let lastError: unknown = null;
@@ -521,11 +609,20 @@ export class EmailEngineService {
       }
     }
 
-    throw lastError instanceof Error ? lastError : new Error('Failed to fetch raw message');
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Failed to fetch raw message');
   }
 
-  private async extractAndStore(raw: RawEmailMessage, config: NormalizedCrawlConfig): Promise<EmailRecordOutput> {
-    const cached = await this.getCached(raw.sourceAccount, raw.messageId, config.cacheTtlMs);
+  private async extractAndStore(
+    raw: RawEmailMessage,
+    config: NormalizedCrawlConfig,
+  ): Promise<EmailRecordOutput> {
+    const cached = await this.getCached(
+      raw.sourceAccount,
+      raw.messageId,
+      config.cacheTtlMs,
+    );
     if (cached) {
       return cached;
     }
@@ -536,7 +633,11 @@ export class EmailEngineService {
     return extracted;
   }
 
-  private extractRecord(parsed: ParsedMail, raw: RawEmailMessage, config: NormalizedCrawlConfig): EmailRecordOutput {
+  private extractRecord(
+    parsed: ParsedMail,
+    raw: RawEmailMessage,
+    config: NormalizedCrawlConfig,
+  ): EmailRecordOutput {
     const text = this.cleanText(parsed.text ?? '');
     const html = parsed.html ? String(parsed.html) : '';
     const markdown = html ? this.cleanText(this.markdown.turndown(html)) : text;
@@ -545,14 +646,29 @@ export class EmailEngineService {
     const sender = this.toSender(parsed, raw.sourceAccount);
     const recipients = this.toRecipients(parsed);
     const links = this.extractLinks(html, `${text}\n${markdown}`);
-    const intentLabels = this.detectIntentLabels(subject, `${text}\n${markdown}`);
+    const intentLabels = this.detectIntentLabels(
+      subject,
+      `${text}\n${markdown}`,
+    );
     const entities = this.extractEntities(parsed, `${text}\n${markdown}`);
-    const customFields = this.extractCustomFields(`${text}\n${markdown}`, config.extractionSchema);
-    const isAutomated = this.isAutomatedMessage(parsed, subject, sender.address);
+    const customFields = this.extractCustomFields(
+      `${text}\n${markdown}`,
+      config.extractionSchema,
+    );
+    const isAutomated = this.isAutomatedMessage(
+      parsed,
+      subject,
+      sender.address,
+    );
     const language = this.detectLanguage(`${subject}\n${text}`);
 
     const attachments = parsed.attachments.map((attachment: Attachment) => {
-      const entry: { name: string; mime_type: string; size: number; content?: string } = {
+      const entry: {
+        name: string;
+        mime_type: string;
+        size: number;
+        content?: string;
+      } = {
         name: attachment.filename ?? 'attachment',
         mime_type: attachment.contentType,
         size: attachment.size,
@@ -621,13 +737,20 @@ export class EmailEngineService {
     const add = (url: string, anchor: string): void => {
       const clean = url.trim();
       if (!/^https?:\/\//i.test(clean) && !/^mailto:/i.test(clean)) return;
-      if (out.some((existing) => existing.url === clean && existing.anchor_text === anchor)) return;
+      if (
+        out.some(
+          (existing) =>
+            existing.url === clean && existing.anchor_text === anchor,
+        )
+      )
+        return;
 
       let type: EmailLink['type'] = 'web';
       if (/^mailto:/i.test(clean)) type = 'mailto';
       if (/unsubscribe/i.test(clean)) type = 'unsubscribe';
       if (/calendar|ics|meet|teams|zoom/i.test(clean)) type = 'calendar';
-      if (/\.pdf|\.docx?|\.pptx?|drive\.google|dropbox|sharepoint/i.test(clean)) type = 'doc';
+      if (/\.pdf|\.docx?|\.pptx?|drive\.google|dropbox|sharepoint/i.test(clean))
+        type = 'doc';
 
       out.push({ url: clean, anchor_text: anchor.trim(), type });
     };
@@ -635,7 +758,11 @@ export class EmailEngineService {
     const htmlRegex = /<a[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gis;
     let htmlMatch: RegExpExecArray | null = htmlRegex.exec(html);
     while (htmlMatch) {
-      const anchor = htmlMatch[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || htmlMatch[1];
+      const anchor =
+        htmlMatch[2]
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim() || htmlMatch[1];
       add(htmlMatch[1], anchor);
       htmlMatch = htmlRegex.exec(html);
     }
@@ -653,23 +780,37 @@ export class EmailEngineService {
   private detectIntentLabels(subject: string, text: string): string[] {
     const haystack = `${subject}\n${text}`.toLowerCase();
     const intents: Array<{ label: string; regex: RegExp }> = [
-      { label: 'meeting_request', regex: /meeting|calendar invite|schedule a call|book time/ },
+      {
+        label: 'meeting_request',
+        regex: /meeting|calendar invite|schedule a call|book time/,
+      },
       { label: 'follow_up', regex: /follow up|checking in|just following/ },
       { label: 'introduction', regex: /intro|introduction|nice to e-meet/ },
       { label: 'pricing', regex: /pricing|quote|proposal|cost|budget/ },
-      { label: 'support_escalation', regex: /urgent|escalat|incident|outage|sev[1-4]/ },
+      {
+        label: 'support_escalation',
+        regex: /urgent|escalat|incident|outage|sev[1-4]/,
+      },
     ];
 
-    return intents.filter((entry) => entry.regex.test(haystack)).map((entry) => entry.label);
+    return intents
+      .filter((entry) => entry.regex.test(haystack))
+      .map((entry) => entry.label);
   }
 
   private extractEntities(parsed: ParsedMail, text: string): EmailEntities {
     const people = [
       ...new Set(
         [
-          ...this.addressValues(parsed.from).map((v) => v.name).filter(Boolean),
-          ...this.addressValues(parsed.to).map((v) => v.name).filter(Boolean),
-          ...this.addressValues(parsed.cc).map((v) => v.name).filter(Boolean),
+          ...this.addressValues(parsed.from)
+            .map((v) => v.name)
+            .filter(Boolean),
+          ...this.addressValues(parsed.to)
+            .map((v) => v.name)
+            .filter(Boolean),
+          ...this.addressValues(parsed.cc)
+            .map((v) => v.name)
+            .filter(Boolean),
         ].map((name) => String(name).trim()),
       ),
     ];
@@ -677,20 +818,34 @@ export class EmailEngineService {
     const orgs = [
       ...new Set(
         [
-          ...this.addressValues(parsed.from).map((v) => this.addressDomain(v.address ?? '')),
-          ...this.addressValues(parsed.to).map((v) => this.addressDomain(v.address ?? '')),
-          ...this.addressValues(parsed.cc).map((v) => this.addressDomain(v.address ?? '')),
+          ...this.addressValues(parsed.from).map((v) =>
+            this.addressDomain(v.address ?? ''),
+          ),
+          ...this.addressValues(parsed.to).map((v) =>
+            this.addressDomain(v.address ?? ''),
+          ),
+          ...this.addressValues(parsed.cc).map((v) =>
+            this.addressDomain(v.address ?? ''),
+          ),
         ].filter((v) => v.length > 0),
       ),
     ];
 
-    const dateRegex = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/gi;
+    const dateRegex =
+      /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/gi;
     const phoneRegex = /\+?\d[\d\s().-]{7,}\d/g;
-    const locationRegex = /\b(?:toronto|vancouver|montreal|calgary|ottawa|new york|london|paris|berlin)\b/gi;
+    const locationRegex =
+      /\b(?:toronto|vancouver|montreal|calgary|ottawa|new york|london|paris|berlin)\b/gi;
 
-    const dates = Array.from(new Set((text.match(dateRegex) ?? []).map((v) => v.trim())));
-    const phones = Array.from(new Set((text.match(phoneRegex) ?? []).map((v) => v.trim())));
-    const locations = Array.from(new Set((text.match(locationRegex) ?? []).map((v) => v.trim())));
+    const dates = Array.from(
+      new Set((text.match(dateRegex) ?? []).map((v) => v.trim())),
+    );
+    const phones = Array.from(
+      new Set((text.match(phoneRegex) ?? []).map((v) => v.trim())),
+    );
+    const locations = Array.from(
+      new Set((text.match(locationRegex) ?? []).map((v) => v.trim())),
+    );
 
     return {
       people,
@@ -701,7 +856,10 @@ export class EmailEngineService {
     };
   }
 
-  private extractCustomFields(text: string, schema: Record<string, unknown> | null): Record<string, unknown> {
+  private extractCustomFields(
+    text: string,
+    schema: Record<string, unknown> | null,
+  ): Record<string, unknown> {
     if (!schema) return {};
 
     const properties = schema.properties;
@@ -709,7 +867,10 @@ export class EmailEngineService {
 
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(properties as Record<string, unknown>)) {
-      const regex = new RegExp(`${this.escapeRegExp(key)}\\s*[:=-]\\s*(.+)`, 'i');
+      const regex = new RegExp(
+        `${this.escapeRegExp(key)}\\s*[:=-]\\s*(.+)`,
+        'i',
+      );
       const match = text.match(regex);
       if (match && match[1]) {
         out[key] = match[1].split('\n')[0].trim();
@@ -719,14 +880,27 @@ export class EmailEngineService {
     return out;
   }
 
-  private isAutomatedMessage(parsed: ParsedMail, subject: string, senderAddress: string): boolean {
-    const autoSubmitted = String(parsed.headers.get('auto-submitted') ?? '').toLowerCase();
-    const precedence = String(parsed.headers.get('precedence') ?? '').toLowerCase();
+  private isAutomatedMessage(
+    parsed: ParsedMail,
+    subject: string,
+    senderAddress: string,
+  ): boolean {
+    const autoSubmitted = String(
+      parsed.headers.get('auto-submitted') ?? '',
+    ).toLowerCase();
+    const precedence = String(
+      parsed.headers.get('precedence') ?? '',
+    ).toLowerCase();
     const listId = String(parsed.headers.get('list-id') ?? '').toLowerCase();
     if (autoSubmitted && autoSubmitted !== 'no') return true;
     if (precedence.includes('bulk') || precedence.includes('list')) return true;
     if (listId.length > 0) return true;
-    if (/newsletter|receipt|invoice|notification|do not reply|noreply|no-reply/i.test(subject)) return true;
+    if (
+      /newsletter|receipt|invoice|notification|do not reply|noreply|no-reply/i.test(
+        subject,
+      )
+    )
+      return true;
     if (/noreply|no-reply|donotreply/i.test(senderAddress)) return true;
     return false;
   }
@@ -775,29 +949,56 @@ export class EmailEngineService {
       kept.push(line);
     }
 
-    return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return kept
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
-  private shouldInclude(record: EmailMapRecord, config: NormalizedCrawlConfig): boolean {
+  private shouldInclude(
+    record: EmailMapRecord,
+    config: NormalizedCrawlConfig,
+  ): boolean {
     const timestamp = Date.parse(record.timestamp);
-    if (config.dateStart && timestamp < config.dateStart.getTime()) return false;
+    if (config.dateStart && timestamp < config.dateStart.getTime())
+      return false;
     if (config.dateEnd && timestamp > config.dateEnd.getTime()) return false;
 
     if (record.thread_depth > config.maxThreadDepth) return false;
 
     const folder = record.folder_path.toLowerCase();
-    if (config.folderExclude.length > 0 && this.matchesAnyGlob(folder, config.folderExclude)) return false;
-    if (config.folderInclude.length > 0 && !this.matchesAnyGlob(folder, config.folderInclude)) return false;
+    if (
+      config.folderExclude.length > 0 &&
+      this.matchesAnyGlob(folder, config.folderExclude)
+    )
+      return false;
+    if (
+      config.folderInclude.length > 0 &&
+      !this.matchesAnyGlob(folder, config.folderInclude)
+    )
+      return false;
 
     const sender = record.sender.toLowerCase();
     const senderDomain = this.addressDomain(sender);
 
     if (config.senderAllowlist.length > 0) {
-      const allowed = config.senderAllowlist.some((entry) => sender.includes(entry) || senderDomain === entry || senderDomain.endsWith(`.${entry}`));
+      const allowed = config.senderAllowlist.some(
+        (entry) =>
+          sender.includes(entry) ||
+          senderDomain === entry ||
+          senderDomain.endsWith(`.${entry}`),
+      );
       if (!allowed) return false;
     }
 
-    if (config.senderBlocklist.some((entry) => sender.includes(entry) || senderDomain === entry || senderDomain.endsWith(`.${entry}`))) {
+    if (
+      config.senderBlocklist.some(
+        (entry) =>
+          sender.includes(entry) ||
+          senderDomain === entry ||
+          senderDomain.endsWith(`.${entry}`),
+      )
+    ) {
       return false;
     }
 
@@ -805,22 +1006,48 @@ export class EmailEngineService {
   }
 
   private normalizeConfig(input: CrawlJobConfig): NormalizedCrawlConfig {
-    const senderBlockDefaults = ['mailchimp.com', 'sendgrid.net', 'amazonses.com', 'constantcontact.com'];
+    const senderBlockDefaults = [
+      'mailchimp.com',
+      'sendgrid.net',
+      'amazonses.com',
+      'constantcontact.com',
+    ];
     const folderExcludeDefaults = ['spam', 'trash', 'sent'];
 
-    const dateStart = input.date_range?.start ? new Date(input.date_range.start) : null;
-    const dateEnd = input.date_range?.end ? new Date(input.date_range.end) : null;
+    const dateStart = input.date_range?.start
+      ? new Date(input.date_range.start)
+      : null;
+    const dateEnd = input.date_range?.end
+      ? new Date(input.date_range.end)
+      : null;
 
     return {
       dateStart: Number.isNaN(dateStart?.getTime() ?? NaN) ? null : dateStart,
       dateEnd: Number.isNaN(dateEnd?.getTime() ?? NaN) ? null : dateEnd,
-      folderInclude: (input.folder_include ?? []).map((v) => v.toLowerCase().trim()).filter(Boolean),
-      folderExclude: (input.folder_exclude ?? folderExcludeDefaults).map((v) => v.toLowerCase().trim()).filter(Boolean),
-      senderAllowlist: (input.sender_allowlist ?? []).map((v) => v.toLowerCase().trim()).filter(Boolean),
-      senderBlocklist: (input.sender_blocklist ?? senderBlockDefaults).map((v) => v.toLowerCase().trim()).filter(Boolean),
-      maxMessages: typeof input.max_messages === 'number' ? Math.max(1, input.max_messages) : null,
-      maxThreadDepth: typeof input.max_thread_depth === 'number' ? Math.max(1, input.max_thread_depth) : 10,
-      concurrency: typeof input.concurrency === 'number' ? Math.max(1, input.concurrency) : 5,
+      folderInclude: (input.folder_include ?? [])
+        .map((v) => v.toLowerCase().trim())
+        .filter(Boolean),
+      folderExclude: (input.folder_exclude ?? folderExcludeDefaults)
+        .map((v) => v.toLowerCase().trim())
+        .filter(Boolean),
+      senderAllowlist: (input.sender_allowlist ?? [])
+        .map((v) => v.toLowerCase().trim())
+        .filter(Boolean),
+      senderBlocklist: (input.sender_blocklist ?? senderBlockDefaults)
+        .map((v) => v.toLowerCase().trim())
+        .filter(Boolean),
+      maxMessages:
+        typeof input.max_messages === 'number'
+          ? Math.max(1, input.max_messages)
+          : null,
+      maxThreadDepth:
+        typeof input.max_thread_depth === 'number'
+          ? Math.max(1, input.max_thread_depth)
+          : 10,
+      concurrency:
+        typeof input.concurrency === 'number'
+          ? Math.max(1, input.concurrency)
+          : 5,
       extractAttachments: input.extract_attachments === true,
       extractionSchema: input.extraction_schema ?? null,
       webhookUrl: input.webhook_url?.trim() ?? null,
@@ -831,7 +1058,9 @@ export class EmailEngineService {
     };
   }
 
-  private configForStorage(config: NormalizedCrawlConfig): Record<string, unknown> {
+  private configForStorage(
+    config: NormalizedCrawlConfig,
+  ): Record<string, unknown> {
     return {
       date_range: {
         start: config.dateStart ? config.dateStart.toISOString() : null,
@@ -875,14 +1104,18 @@ export class EmailEngineService {
     };
   }
 
-  private normalizeSource(source: EmailSourceDto | EmailSourceConfig): EmailSourceConfig {
+  private normalizeSource(
+    source: EmailSourceDto | EmailSourceConfig,
+  ): EmailSourceConfig {
     const id = String(source.id ?? '').trim();
     if (!id) {
       throw new BadRequestException('source.id is required');
     }
     const connection = source.connection ?? {};
     if (!connection || typeof connection !== 'object') {
-      throw new BadRequestException(`source.connection is required for source ${id}`);
+      throw new BadRequestException(
+        `source.connection is required for source ${id}`,
+      );
     }
 
     return {
@@ -914,7 +1147,9 @@ export class EmailEngineService {
   }
 
   private canonicalId(address: string, sourceAccount: string): string {
-    return createHash('sha1').update(`${sourceAccount}:${address}`).digest('hex');
+    return createHash('sha1')
+      .update(`${sourceAccount}:${address}`)
+      .digest('hex');
   }
 
   private pendingFromJobData(row: EmailEngineJob): EmailMapRecord[] {
@@ -931,7 +1166,10 @@ export class EmailEngineService {
     return Math.trunc(cursor);
   }
 
-  private withCursor(data: Record<string, unknown> | null, cursor: number): Record<string, unknown> {
+  private withCursor(
+    data: Record<string, unknown> | null,
+    cursor: number,
+  ): Record<string, unknown> {
     const current = (data ?? {}) as Record<string, unknown>;
     return {
       ...current,
@@ -962,7 +1200,9 @@ export class EmailEngineService {
       failed: row.failed,
       credits_used: row.creditsUsed,
       started_at: row.startedAt ? row.startedAt.toISOString() : null,
-      estimated_completion: row.estimatedCompletion ? row.estimatedCompletion.toISOString() : null,
+      estimated_completion: row.estimatedCompletion
+        ? row.estimatedCompletion.toISOString()
+        : null,
       completed_at: row.completedAt ? row.completedAt.toISOString() : null,
       data: row.data,
       error_log: row.errorLog,
@@ -979,7 +1219,10 @@ export class EmailEngineService {
     return row;
   }
 
-  private async getIncrementalAfter(source: EmailSourceConfig, config: NormalizedCrawlConfig): Promise<Date | null> {
+  private async getIncrementalAfter(
+    source: EmailSourceConfig,
+    config: NormalizedCrawlConfig,
+  ): Promise<Date | null> {
     const latest = await this.records
       .createQueryBuilder('r')
       .select('MAX(r.timestampReceived)', 'max')
@@ -989,14 +1232,24 @@ export class EmailEngineService {
 
     if (!latest?.max) return null;
 
-    const overlapMs = Number(this.configService.get('EMAIL_ENGINE_INCREMENTAL_LOOKBACK_MS') ?? 86_400_000);
-    const candidate = new Date(new Date(latest.max).getTime() - Math.max(0, overlapMs));
+    const overlapMs = Number(
+      this.configService.get('EMAIL_ENGINE_INCREMENTAL_LOOKBACK_MS') ??
+        86_400_000,
+    );
+    const candidate = new Date(
+      new Date(latest.max).getTime() - Math.max(0, overlapMs),
+    );
 
-    if (config.dateStart && candidate < config.dateStart) return config.dateStart;
+    if (config.dateStart && candidate < config.dateStart)
+      return config.dateStart;
     return candidate;
   }
 
-  private async getCached(sourceAccount: string, messageId: string, cacheTtlMs: number): Promise<EmailRecordOutput | null> {
+  private async getCached(
+    sourceAccount: string,
+    messageId: string,
+    cacheTtlMs: number,
+  ): Promise<EmailRecordOutput | null> {
     if (cacheTtlMs <= 0) return null;
     const now = new Date();
     const existing = await this.records.findOne({
@@ -1008,7 +1261,11 @@ export class EmailEngineService {
     return this.toRecordOutput(existing);
   }
 
-  private async saveRecord(record: EmailRecordOutput, raw: RawEmailMessage, cacheTtlMs: number): Promise<void> {
+  private async saveRecord(
+    record: EmailRecordOutput,
+    raw: RawEmailMessage,
+    cacheTtlMs: number,
+  ): Promise<void> {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(0, cacheTtlMs));
     const existing = await this.records.findOne({
@@ -1024,8 +1281,12 @@ export class EmailEngineService {
     row.sourceAccount = record.source_account;
     row.sourceType = raw.sourceType;
     row.folderPath = record.folder_path;
-    row.timestampSent = record.timestamp_sent ? new Date(record.timestamp_sent) : null;
-    row.timestampReceived = record.timestamp_received ? new Date(record.timestamp_received) : null;
+    row.timestampSent = record.timestamp_sent
+      ? new Date(record.timestamp_sent)
+      : null;
+    row.timestampReceived = record.timestamp_received
+      ? new Date(record.timestamp_received)
+      : null;
     row.sender = record.sender;
     row.recipients = record.recipients;
     row.subject = record.subject;
@@ -1052,17 +1313,28 @@ export class EmailEngineService {
           {
             mode: 'real_time',
             recordId: row.id,
-            senderAddress: String((row.sender as Record<string, unknown>).address ?? ''),
-            senderCanonicalId: String((row.sender as Record<string, unknown>).canonical_id ?? ''),
-            timestampReceived: row.timestampReceived ? row.timestampReceived.toISOString() : new Date().toISOString(),
+            senderAddress: String(
+              (row.sender as Record<string, unknown>).address ?? '',
+            ),
+            senderCanonicalId: String(
+              (row.sender as Record<string, unknown>).canonical_id ?? '',
+            ),
+            timestampReceived: row.timestampReceived
+              ? row.timestampReceived.toISOString()
+              : new Date().toISOString(),
           },
           {
-            jobId: companyFitJobId('real_time', `${row.sourceAccount}:${row.messageId}`),
+            jobId: companyFitJobId(
+              'real_time',
+              `${row.sourceAccount}:${row.messageId}`,
+            ),
           },
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Unable to enqueue company-fit real_time enrichment for ${row.id}: ${message}`);
+        this.logger.warn(
+          `Unable to enqueue company-fit real_time enrichment for ${row.id}: ${message}`,
+        );
       }
     }
   }
@@ -1073,15 +1345,24 @@ export class EmailEngineService {
       thread_id: row.threadId,
       source_account: row.sourceAccount,
       folder_path: row.folderPath ?? 'INBOX',
-      timestamp_sent: row.timestampSent ? row.timestampSent.toISOString() : null,
-      timestamp_received: row.timestampReceived ? row.timestampReceived.toISOString() : null,
+      timestamp_sent: row.timestampSent
+        ? row.timestampSent.toISOString()
+        : null,
+      timestamp_received: row.timestampReceived
+        ? row.timestampReceived.toISOString()
+        : null,
       sender: row.sender as EmailAddressRef,
       recipients: row.recipients as EmailRecipientRef[],
       subject: row.subject,
       body_text: row.bodyText ?? '',
       body_markdown: row.bodyMarkdown ?? '',
       links: row.links as EmailLink[],
-      attachments: row.attachments as Array<{ name: string; mime_type: string; size: number; content?: string }>,
+      attachments: row.attachments as Array<{
+        name: string;
+        mime_type: string;
+        size: number;
+        content?: string;
+      }>,
       intent_labels: row.intentLabels,
       entities: row.entities as EmailEntities,
       custom_fields: row.customFields,
@@ -1117,7 +1398,9 @@ export class EmailEngineService {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  private addressValues(raw: AddressObject | AddressObject[] | undefined): EmailAddress[] {
+  private addressValues(
+    raw: AddressObject | AddressObject[] | undefined,
+  ): EmailAddress[] {
     if (!raw) return [];
     const groups = Array.isArray(raw) ? raw : [raw];
     const out: EmailAddress[] = [];

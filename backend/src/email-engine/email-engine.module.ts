@@ -10,9 +10,17 @@ import { RegisteredQueuesModule } from '../queues/registered-queues.module';
 import { EmailEngineProcessor } from './email-engine.processor';
 
 @Module({
-  imports: [RegisteredQueuesModule, TypeOrmModule.forFeature([EmailEngineJob, EmailMessageRecord])],
+  imports: [
+    RegisteredQueuesModule,
+    TypeOrmModule.forFeature([EmailEngineJob, EmailMessageRecord]),
+  ],
   controllers: [EmailEngineController],
-  providers: [EmailEngineService, EmailAdapterFactory, EmlDirectoryAdapter, EmailEngineProcessor],
+  providers: [
+    EmailEngineService,
+    EmailAdapterFactory,
+    EmlDirectoryAdapter,
+    EmailEngineProcessor,
+  ],
   exports: [EmailEngineService],
 })
 export class EmailEngineModule {}

@@ -45,7 +45,11 @@ export class Lead {
   @Column({ type: 'text', nullable: true })
   contactUrl: string | null;
 
-  @Column({ type: 'enum', enum: LeadStatus, default: LeadStatus.PENDING_REVIEW })
+  @Column({
+    type: 'enum',
+    enum: LeadStatus,
+    default: LeadStatus.PENDING_REVIEW,
+  })
   status: LeadStatus;
 
   @Column({ type: 'int', nullable: true })

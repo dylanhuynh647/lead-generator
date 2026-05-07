@@ -19,7 +19,9 @@ export class CompanyFitProcessor extends WorkerHost {
     super();
   }
 
-  async process(job: Job<CompanyFitQueuePayload, unknown, string>): Promise<void> {
+  async process(
+    job: Job<CompanyFitQueuePayload, unknown, string>,
+  ): Promise<void> {
     await this.companyFitService.processQueuePayload(job.data);
   }
 

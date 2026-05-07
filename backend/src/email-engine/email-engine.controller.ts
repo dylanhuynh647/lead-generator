@@ -20,7 +20,9 @@ export class EmailEngineController {
   }
 
   @Post('batch-scrape')
-  async batchScrape(@Body() dto: EmailBatchScrapeDto): Promise<Record<string, unknown>> {
+  async batchScrape(
+    @Body() dto: EmailBatchScrapeDto,
+  ): Promise<Record<string, unknown>> {
     return this.emailEngineService.batchScrape(dto);
   }
 
@@ -45,7 +47,9 @@ export class EmailEngineController {
   }
 
   @Get('records')
-  async records(@Query() query: EmailRecordQueryDto): Promise<Record<string, unknown>> {
+  async records(
+    @Query() query: EmailRecordQueryDto,
+  ): Promise<Record<string, unknown>> {
     return this.emailEngineService.listRecords(query);
   }
 }

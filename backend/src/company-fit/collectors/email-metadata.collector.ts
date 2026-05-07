@@ -7,7 +7,10 @@ import {
   semanticAlternates,
   textIncludesTerm,
 } from '../company-fit.util';
-import { CollectorContext, SignalCollector } from './signal-collector.interface';
+import {
+  CollectorContext,
+  SignalCollector,
+} from './signal-collector.interface';
 
 const TECH_HINTS: Array<{ term: string; name: string; category: string }> = [
   { term: 'shopify', name: 'Shopify', category: 'commerce' },
@@ -68,7 +71,9 @@ export class EmailMetadataCollector implements SignalCollector {
           evidenceSnippets.push({
             snippet: subject || alt,
             source: this.provider,
-            timestamp: row.timestampReceived ? row.timestampReceived.toISOString() : undefined,
+            timestamp: row.timestampReceived
+              ? row.timestampReceived.toISOString()
+              : undefined,
           });
           break;
         }
@@ -103,7 +108,9 @@ export class EmailMetadataCollector implements SignalCollector {
           estimate: headcount,
           source: this.provider,
           confidence: 0.55,
-          observedAt: row.timestampReceived ? row.timestampReceived.toISOString() : context.now.toISOString(),
+          observedAt: row.timestampReceived
+            ? row.timestampReceived.toISOString()
+            : context.now.toISOString(),
         });
       }
 
@@ -117,7 +124,11 @@ export class EmailMetadataCollector implements SignalCollector {
         });
       }
 
-      if (/\b(agency|reseller|msp|managed service|systems integrator|white[-\s]?label|partner program)\b/i.test(metadataText)) {
+      if (
+        /\b(agency|reseller|msp|managed service|systems integrator|white[-\s]?label|partner program)\b/i.test(
+          metadataText,
+        )
+      ) {
         wholesaleSignals.push({
           signal: 'business_model',
           source: this.provider,
@@ -133,7 +144,11 @@ export class EmailMetadataCollector implements SignalCollector {
           snippet: this.linkText(row).slice(0, 180),
         });
       }
-      if (/\b(client|customers|accounts)\b.*\b(platform|tool|software)\b/i.test(metadataText)) {
+      if (
+        /\b(client|customers|accounts)\b.*\b(platform|tool|software)\b/i.test(
+          metadataText,
+        )
+      ) {
         wholesaleSignals.push({
           signal: 'client_facing_language',
           source: this.provider,
@@ -148,7 +163,9 @@ export class EmailMetadataCollector implements SignalCollector {
           stage: funding,
           source: this.provider,
           confidence: 0.57,
-          observedAt: row.timestampReceived ? row.timestampReceived.toISOString() : context.now.toISOString(),
+          observedAt: row.timestampReceived
+            ? row.timestampReceived.toISOString()
+            : context.now.toISOString(),
         });
       }
 
@@ -159,7 +176,9 @@ export class EmailMetadataCollector implements SignalCollector {
           canonicalId: sender.canonical_id,
           displayName: sender.display_name,
           seniority: inferSeniority(sender.display_name, subject),
-          timestampReceived: row.timestampReceived ? row.timestampReceived.toISOString() : null,
+          timestampReceived: row.timestampReceived
+            ? row.timestampReceived.toISOString()
+            : null,
           intentSignals: [...intentLabels],
         });
       }
@@ -192,8 +211,11 @@ export class EmailMetadataCollector implements SignalCollector {
     const raw = row.sender ?? {};
     const sender = raw as Record<string, unknown>;
     const address = String(sender.address ?? '').toLowerCase();
-    const canonical = String(sender.canonical_id ?? sender.canonicalId ?? address);
-    const displayName = sender.display_name == null ? null : String(sender.display_name);
+    const canonical = String(
+      sender.canonical_id ?? sender.canonicalId ?? address,
+    );
+    const displayName =
+      sender.display_name == null ? null : String(sender.display_name);
     return {
       address,
       canonical_id: canonical,

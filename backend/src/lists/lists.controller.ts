@@ -56,7 +56,10 @@ export class ListsController {
   }
 
   @Delete(':id/items/:leadId')
-  async removeItemFromList(@Param('id') id: string, @Param('leadId') leadId: string) {
+  async removeItemFromList(
+    @Param('id') id: string,
+    @Param('leadId') leadId: string,
+  ) {
     await this.lists.removeItemFromList(id, leadId);
     return { success: true };
   }
@@ -69,5 +72,4 @@ export class ListsController {
   ) {
     return this.lists.updateListItem(id, leadId, dto);
   }
-
 }

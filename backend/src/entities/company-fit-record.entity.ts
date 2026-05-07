@@ -53,7 +53,12 @@ export class CompanyFitRecord {
   wholesaleSignals: Array<{ signal: string; confidence: number }>;
 
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
-  techStack: Array<{ name: string; category: string; is_competitor: boolean; is_compatible: boolean }>;
+  techStack: Array<{
+    name: string;
+    category: string;
+    is_competitor: boolean;
+    is_compatible: boolean;
+  }>;
 
   @Column({ type: 'text', default: 'Unknown' })
   fundingStage: string;
@@ -64,8 +69,16 @@ export class CompanyFitRecord {
   @Column({ type: 'int', default: 0 })
   contactCount: number;
 
-  @Column({ type: 'jsonb', default: () => "'{\"executive\":0,\"director\":0,\"manager\":0,\"IC\":0}'::jsonb" })
-  seniorityMix: { executive: number; director: number; manager: number; IC: number };
+  @Column({
+    type: 'jsonb',
+    default: () => '\'{"executive":0,"director":0,"manager":0,"IC":0}\'::jsonb',
+  })
+  seniorityMix: {
+    executive: number;
+    director: number;
+    manager: number;
+    IC: number;
+  };
 
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   intentSignalsAggregate: string[];
@@ -77,7 +90,12 @@ export class CompanyFitRecord {
   scoreDetractors: string[];
 
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
-  evidenceSnippets: Array<{ snippet: string; source: string; url?: string; timestamp?: string }>;
+  evidenceSnippets: Array<{
+    snippet: string;
+    source: string;
+    url?: string;
+    timestamp?: string;
+  }>;
 
   @Column({ type: 'text' })
   icpVersion: string;

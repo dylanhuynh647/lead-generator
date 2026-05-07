@@ -9,7 +9,10 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { sanitizeLongText, sanitizeShortText } from '../../common/sanitize-input';
+import {
+  sanitizeLongText,
+  sanitizeShortText,
+} from '../../common/sanitize-input';
 
 class PersonaSeedDto {
   @Transform(({ value }) => sanitizeShortText(value, 120))
@@ -70,6 +73,30 @@ export class GenerateQuerySetFromPersonasDto {
   @IsOptional()
   @IsIn(['standard', 'extended'])
   generationMode?: 'standard' | 'extended';
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  pricePerUnit?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 120))
+  @IsString()
+  @MaxLength(120)
+  sourcedFrom?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  availableQuantity?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  minimumOrderQuantity?: string;
 
   @IsArray()
   @ValidateNested({ each: true })

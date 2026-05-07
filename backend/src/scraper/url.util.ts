@@ -1,5 +1,9 @@
-export function normalizeHref(baseUrl: string, href: string | undefined): string | null {
-  if (!href || href.startsWith('#') || href.startsWith('javascript:')) return null;
+export function normalizeHref(
+  baseUrl: string,
+  href: string | undefined,
+): string | null {
+  if (!href || href.startsWith('#') || href.startsWith('javascript:'))
+    return null;
   try {
     const u = new URL(href.trim(), baseUrl);
     u.hash = '';
@@ -12,7 +16,10 @@ export function normalizeHref(baseUrl: string, href: string | undefined): string
 
 export function sameRegistrableDomain(a: string, b: string): boolean {
   try {
-    return new URL(a).hostname.replace(/^www\./, '') === new URL(b).hostname.replace(/^www\./, '');
+    return (
+      new URL(a).hostname.replace(/^www\./, '') ===
+      new URL(b).hostname.replace(/^www\./, '')
+    );
   } catch {
     return false;
   }

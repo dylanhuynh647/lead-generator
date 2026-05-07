@@ -1,4 +1,8 @@
-import { extractEmailsFromMailtoHrefs, extractEmailsFromText, isLikelyScrapedEmail } from './extract-emails';
+import {
+  extractEmailsFromMailtoHrefs,
+  extractEmailsFromText,
+  isLikelyScrapedEmail,
+} from './extract-emails';
 
 describe('extract-emails', () => {
   it('extracts normalized emails from plain text and removes duplicates', () => {

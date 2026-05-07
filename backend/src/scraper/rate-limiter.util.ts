@@ -1,4 +1,9 @@
-export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+export function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(parsed)));
@@ -59,10 +64,36 @@ export class SlidingWindowRateLimiter {
   }
 
   private prune(now: number): void {
-    while (this.timestamps.length > 0 && now - this.timestamps[0] >= this.windowMs) {
+    while (
+      this.timestamps.length > 0 &&
+      now - this.timestamps[0] >= this.windowMs
+    ) {
       this.timestamps.shift();
     }
   }
+}
+
+export async function mapConcurrent<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const limit = clampInt(concurrency, 1, 1, Math.max(1, items.length));
+  const out = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        out[index] = await worker(items[index], index);
+      }
+    }),
+  );
+
+  return out;
 }
 
 function sleep(ms: number): Promise<void> {

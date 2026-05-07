@@ -1,7 +1,10 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { QUEUE_EMAIL_ENGINE, EmailEngineQueuePayload } from './email-engine.queue';
+import {
+  QUEUE_EMAIL_ENGINE,
+  EmailEngineQueuePayload,
+} from './email-engine.queue';
 import { EmailEngineService } from './email-engine.service';
 
 const EMAIL_ENGINE_WORKER_CONCURRENCY = Math.max(
@@ -19,7 +22,9 @@ export class EmailEngineProcessor extends WorkerHost {
     super();
   }
 
-  async process(job: Job<EmailEngineQueuePayload, unknown, string>): Promise<void> {
+  async process(
+    job: Job<EmailEngineQueuePayload, unknown, string>,
+  ): Promise<void> {
     await this.emailEngineService.executeQueuedJob(job.data.emailJobId);
   }
 

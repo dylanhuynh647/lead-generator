@@ -10,6 +10,8 @@
   --foreground: #f5f7fb;
   --muted: rgba(245, 247, 251, 0.68);
   --accent: #f5b800;
+  --cursor-x: 50vw;
+  --cursor-y: 32vh;
   color-scheme: dark;
 }
 
@@ -40,8 +42,93 @@ body {
   color: #fff;
 }
 
+.interactive-dot-field {
+  background:
+    radial-gradient(circle, rgba(255, 255, 255, 0.16) 1px, transparent 1.35px);
+  background-size: 24px 24px;
+  background-position: 0 0;
+  opacity: 0.42;
+}
+
+.interactive-dot-glow {
+  background:
+    radial-gradient(circle, rgba(245, 184, 0, 0.3) 1px, transparent 1.45px),
+    radial-gradient(circle, rgba(255, 255, 255, 0.18) 1px, transparent 1.35px);
+  background-size: 18px 18px, 30px 30px;
+  background-position:
+    calc(var(--cursor-x) * -0.035) calc(var(--cursor-y) * -0.035),
+    calc(var(--cursor-x) * 0.025) calc(var(--cursor-y) * 0.025);
+  filter: url("#cursor-warp");
+  mask-image: radial-gradient(circle at var(--cursor-x) var(--cursor-y), #000 0 7rem, rgba(0, 0, 0, 0.7) 9.5rem, transparent 15rem);
+  opacity: 0.68;
+}
+
 @layer utilities {
   .text-balance {
     text-wrap: balance;
+  }
+
+  .animate-panel-enter {
+    animation: panel-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-title-rise {
+    animation: title-rise 1400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-modal-backdrop {
+    animation: modal-backdrop 180ms ease-out both;
+  }
+
+  .animate-modal-card {
+    animation: modal-card 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes title-rise {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(18px);
+  }
+  58% {
+    opacity: 1;
+    filter: blur(1.5px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-card {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }

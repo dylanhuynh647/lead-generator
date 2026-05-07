@@ -1,5 +1,8 @@
 import { load } from 'cheerio';
-import { extractEmailsFromText, extractEmailsFromMailtoHrefs } from './extract-emails';
+import {
+  extractEmailsFromText,
+  extractEmailsFromMailtoHrefs,
+} from './extract-emails';
 import { normalizeHref, pathPriority, sameRegistrableDomain } from './url.util';
 
 export type PageParseResult = {
@@ -19,8 +22,13 @@ function collectJsonLdNames(value: unknown, names: Set<string>): void {
   }
 
   const record = value as Record<string, unknown>;
-  const type = Array.isArray(record['@type']) ? record['@type'].join(' ') : String(record['@type'] ?? '');
-  const isCompanyType = /(Organization|LocalBusiness|Corporation|Store|Restaurant|ProfessionalService)/i.test(type);
+  const type = Array.isArray(record['@type'])
+    ? record['@type'].join(' ')
+    : String(record['@type'] ?? '');
+  const isCompanyType =
+    /(Organization|LocalBusiness|Corporation|Store|Restaurant|ProfessionalService)/i.test(
+      type,
+    );
   const name = typeof record.name === 'string' ? record.name.trim() : '';
   if (isCompanyType && name) names.add(name);
 
@@ -30,7 +38,11 @@ function collectJsonLdNames(value: unknown, names: Set<string>): void {
   collectJsonLdNames(record['@graph'], names);
 }
 
-export function parseHtmlPage(html: string, pageUrl: string, siteRootUrl: string): PageParseResult {
+export function parseHtmlPage(
+  html: string,
+  pageUrl: string,
+  siteRootUrl: string,
+): PageParseResult {
   const $ = load(html);
   const description =
     $('meta[property="og:description"]').attr('content')?.trim() ||
@@ -41,7 +53,9 @@ export function parseHtmlPage(html: string, pageUrl: string, siteRootUrl: string
   const companyNameCandidates = new Set<string>();
   const siteName = $('meta[property="og:site_name"]').attr('content')?.trim();
   const appName = $('meta[name="application-name"]').attr('content')?.trim();
-  const appleTitle = $('meta[name="apple-mobile-web-app-title"]').attr('content')?.trim();
+  const appleTitle = $('meta[name="apple-mobile-web-app-title"]')
+    .attr('content')
+    ?.trim();
   if (siteName) companyNameCandidates.add(siteName);
   if (appName) companyNameCandidates.add(appName);
   if (appleTitle) companyNameCandidates.add(appleTitle);
@@ -58,9 +72,11 @@ export function parseHtmlPage(html: string, pageUrl: string, siteRootUrl: string
 
   const bodyText = $('body').text() || '';
   const rawEmails = new Set<string>();
-  for (const e of extractEmailsFromText(bodyText)) rawEmails.add(e.toLowerCase());
+  for (const e of extractEmailsFromText(bodyText))
+    rawEmails.add(e.toLowerCase());
   for (const e of extractEmailsFromText(title)) rawEmails.add(e.toLowerCase());
-  for (const e of extractEmailsFromMailtoHrefs(html)) rawEmails.add(e.toLowerCase());
+  for (const e of extractEmailsFromMailtoHrefs(html))
+    rawEmails.add(e.toLowerCase());
 
   const internalHrefs: string[] = [];
   const contactHrefs: string[] = [];
@@ -71,8 +87,12 @@ export function parseHtmlPage(html: string, pageUrl: string, siteRootUrl: string
     if (!sameRegistrableDomain(abs, siteRootUrl)) return;
     internalHrefs.push(abs);
 
-    const label = (`${$(el).text()} ${$(el).attr('aria-label') ?? ''}`).toLowerCase();
-    if (/contact|get in touch|reach us|support/i.test(label) || /\/(contact|support)\b/i.test(abs)) {
+    const label =
+      `${$(el).text()} ${$(el).attr('aria-label') ?? ''}`.toLowerCase();
+    if (
+      /contact|get in touch|reach us|support/i.test(label) ||
+      /\/(contact|support)\b/i.test(abs)
+    ) {
       contactHrefs.push(abs);
     }
   });

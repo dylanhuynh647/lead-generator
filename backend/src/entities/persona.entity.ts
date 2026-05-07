@@ -33,7 +33,11 @@ export class Persona {
   @Column({ default: true })
   enabled: boolean;
 
-  @Column({ type: 'enum', enum: PersonaSource, default: PersonaSource.AI_GENERATED })
+  @Column({
+    type: 'enum',
+    enum: PersonaSource,
+    default: PersonaSource.AI_GENERATED,
+  })
   source: PersonaSource;
 
   @Column({ type: 'int', default: 0 })

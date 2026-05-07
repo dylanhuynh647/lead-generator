@@ -17,7 +17,11 @@ export class EmailEngineJob {
   @Column({ type: 'enum', enum: EmailEngineJobMode })
   mode: EmailEngineJobMode;
 
-  @Column({ type: 'enum', enum: EmailEngineJobStatus, default: EmailEngineJobStatus.QUEUED })
+  @Column({
+    type: 'enum',
+    enum: EmailEngineJobStatus,
+    default: EmailEngineJobStatus.QUEUED,
+  })
   status: EmailEngineJobStatus;
 
   @Column({ type: 'jsonb' })

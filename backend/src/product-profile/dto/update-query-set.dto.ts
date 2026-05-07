@@ -10,8 +10,15 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { PersonaSource, QuerySourceOrigin, QuerySourceType } from '../../entities/enums';
-import { sanitizeLongText, sanitizeShortText } from '../../common/sanitize-input';
+import {
+  PersonaSource,
+  QuerySourceOrigin,
+  QuerySourceType,
+} from '../../entities/enums';
+import {
+  sanitizeLongText,
+  sanitizeShortText,
+} from '../../common/sanitize-input';
 
 export class UpdateQueryDto {
   @IsOptional()

@@ -1,4 +1,8 @@
-import { EmailEngineJobMode, EmailEngineJobStatus, EmailSourceType } from '../entities/enums';
+import {
+  EmailEngineJobMode,
+  EmailEngineJobStatus,
+  EmailSourceType,
+} from '../entities/enums';
 
 export type EmailSourceConnection = Record<string, unknown>;
 

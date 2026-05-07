@@ -16,8 +16,35 @@ function PlusIcon() {
 
 function TrashIcon() {
   return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      className="h-4 w-4 fill-none stroke-current"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4.5 5.25h11" />
+      <path d="M8.25 5.25V3.9c0-.5.4-.9.9-.9h1.7c.5 0 .9.4.9.9v1.35" />
+      <path d="m6.15 7.75.55 7.15c.07.9.82 1.6 1.73 1.6h3.14c.91 0 1.66-.7 1.73-1.6l.55-7.15" />
+      <path d="M8.8 9.25v4.5" />
+      <path d="M11.2 9.25v4.5" />
+    </svg>
+  );
+}
+
+function WarningIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-5 w-5 fill-current">
+      <path d="M9.1 2.36a1 1 0 0 1 1.8 0l7.02 13.55A1.45 1.45 0 0 1 16.64 18H3.36a1.45 1.45 0 0 1-1.28-2.09L9.1 2.36ZM10 6a.75.75 0 0 0-.75.75v4.25a.75.75 0 0 0 1.5 0V6.75A.75.75 0 0 0 10 6Zm0 8.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
     <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
-      <path d="M7.75 2.75A1.75 1.75 0 0 1 9.5 1h1a1.75 1.75 0 0 1 1.75 1.75V3H16a.75.75 0 0 1 0 1.5h-.58l-.74 11.02A2.5 2.5 0 0 1 12.18 18H7.82a2.5 2.5 0 0 1-2.5-2.48L4.58 4.5H4a.75.75 0 1 1 0-1.5h3.75v-.25Zm1.5.25h1.5v-.25a.25.25 0 0 0-.25-.25h-1a.25.25 0 0 0-.25.25V3Zm-2.42 1.5.72 10.92c.02.53.46.95.99.95h4.36c.53 0 .97-.42.99-.95l.72-10.92H6.83ZM8.75 7a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5A.75.75 0 0 1 8.75 7Zm2.5 0a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75Z" />
+      <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 1 0-1.06-1.06L10 8.94 5.28 4.22Z" />
     </svg>
   );
 }
@@ -47,6 +74,7 @@ export default function ListsPage() {
   const [newListDesc, setNewListDesc] = useState("");
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ListSummary | null>(null);
   const [editingList, setEditingList] = useState<ListSummary | null>(null);
   const [editListName, setEditListName] = useState("");
   const [editListDesc, setEditListDesc] = useState("");
@@ -84,12 +112,11 @@ export default function ListsPage() {
   }
 
   async function handleDeleteList(listId: string) {
-    if (!confirm("Are you sure you want to delete this list?")) return;
-
     try {
       setDeleting(listId);
       await deleteList(listId);
       setLists(lists.filter((l) => l.id !== listId));
+      setDeleteTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete list");
     } finally {
@@ -203,7 +230,7 @@ export default function ListsPage() {
               <Button
                 variant="danger"
                 size="icon"
-                onClick={() => handleDeleteList(list.id)}
+                onClick={() => setDeleteTarget(list)}
                 disabled={deleting === list.id}
                 aria-label={`Delete ${list.name}`}
                 title="Delete list"
@@ -213,6 +240,58 @@ export default function ListsPage() {
               </Button>
             </Card>
           ))}
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="animate-modal-card w-full max-w-md overflow-hidden rounded-3xl border border-rose-300/20 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="border-b border-white/10 px-6 py-5">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-rose-300/25 bg-rose-300/10 text-rose-100">
+                  <WarningIcon />
+                </span>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-rose-200">
+                    Delete list
+                  </p>
+                  <h3 className="mt-2 text-xl font-semibold text-white">
+                    Delete "{deleteTarget.name}"?
+                  </h3>
+                  <p className="mt-2 text-sm leading-6 text-white/65">
+                    The saved list will be removed, but its leads will stay in the main inventory.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 px-6 py-4">
+              <Button
+                variant="secondary"
+                onClick={() => setDeleteTarget(null)}
+                disabled={!!deleting}
+              >
+                <CloseIcon />
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => void handleDeleteList(deleteTarget.id)}
+                disabled={!!deleting}
+              >
+                <TrashIcon />
+                {deleting === deleteTarget.id ? "Deleting..." : "Delete list"}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 

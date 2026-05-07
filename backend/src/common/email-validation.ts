@@ -100,7 +100,12 @@ export function normalizeEmailCandidate(value: string): string | null {
 export function assessEmailAddress(value: string): EmailAssessment {
   const normalized = normalizeEmailCandidate(value);
   if (!normalized) {
-    return { input: value, normalized: null, validity: 'invalid', reason: 'empty' };
+    return {
+      input: value,
+      normalized: null,
+      validity: 'invalid',
+      reason: 'empty',
+    };
   }
 
   if (!RELAXED_EMAIL_RE.test(normalized)) {
@@ -108,22 +113,42 @@ export function assessEmailAddress(value: string): EmailAssessment {
   }
 
   if (normalized.includes('/') || normalized.includes('\\')) {
-    return { input: value, normalized, validity: 'invalid', reason: 'path_or_slash' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'path_or_slash',
+    };
   }
 
   const at = normalized.indexOf('@');
   if (at <= 0 || at !== normalized.lastIndexOf('@')) {
-    return { input: value, normalized, validity: 'invalid', reason: 'at_symbol' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'at_symbol',
+    };
   }
 
   const local = normalized.slice(0, at);
   const domain = normalized.slice(at + 1);
   if (!local || !domain || domain.startsWith('.') || domain.endsWith('.')) {
-    return { input: value, normalized, validity: 'invalid', reason: 'domain_shape' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'domain_shape',
+    };
   }
 
   if (local.includes('..') || domain.includes('..')) {
-    return { input: value, normalized, validity: 'invalid', reason: 'dot_sequence' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'dot_sequence',
+    };
   }
 
   if (local.length > 64 || domain.length > 253 || normalized.length > 320) {
@@ -132,31 +157,66 @@ export function assessEmailAddress(value: string): EmailAssessment {
 
   const labels = domain.split('.').filter(Boolean);
   if (labels.length < 2) {
-    return { input: value, normalized, validity: 'invalid', reason: 'domain_shape' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'domain_shape',
+    };
   }
 
   if (labels.some((part) => part.startsWith('-') || part.endsWith('-'))) {
-    return { input: value, normalized, validity: 'invalid', reason: 'label_shape' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'label_shape',
+    };
   }
 
   if (RESERVED_OR_FAKE_DOMAINS.has(domain) || domain.endsWith('.example')) {
-    return { input: value, normalized, validity: 'invalid', reason: 'reserved_domain' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'reserved_domain',
+    };
   }
 
   const tld = labels[labels.length - 1];
   if (!/^[a-z]{2,24}$/i.test(tld)) {
-    return { input: value, normalized, validity: 'invalid', reason: 'domain_shape' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'domain_shape',
+    };
   }
   if (FILE_LIKE_TLDS.has(tld.toLowerCase())) {
-    return { input: value, normalized, validity: 'invalid', reason: 'file_like_tld' };
+    return {
+      input: value,
+      normalized,
+      validity: 'invalid',
+      reason: 'file_like_tld',
+    };
   }
 
   if (!STRICT_EMAIL_RE.test(normalized)) {
-    return { input: value, normalized, validity: 'looks-valid', reason: 'strict_shape' };
+    return {
+      input: value,
+      normalized,
+      validity: 'looks-valid',
+      reason: 'strict_shape',
+    };
   }
 
   if (tld.length > 10) {
-    return { input: value, normalized, validity: 'looks-valid', reason: 'long_tld' };
+    return {
+      input: value,
+      normalized,
+      validity: 'looks-valid',
+      reason: 'long_tld',
+    };
   }
 
   return { input: value, normalized, validity: 'valid', reason: 'ok' };

@@ -1,4 +1,12 @@
-import { IsEnum, IsString, MinLength, IsOptional, Max, Min, IsInt } from 'class-validator';
+import {
+  IsEnum,
+  IsString,
+  MinLength,
+  IsOptional,
+  Max,
+  Min,
+  IsInt,
+} from 'class-validator';
 import { LeadSourceType } from '../../entities/enums';
 
 export class GenerateLeadsDto {

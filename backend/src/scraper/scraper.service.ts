@@ -3,19 +3,29 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { lookup } from 'dns/promises';
 import { isIP } from 'net';
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const robotsParser = require('robots-parser');
+import robotsParser = require('robots-parser');
 import { Repository } from 'typeorm';
 import { ComplianceDecision } from '../entities/compliance-decision.entity';
 import { PlatformSettings } from '../entities/platform-settings.entity';
 
-const DEFAULT_UA = 'LeadGeneratorBot/1.0 (+https://example.local; collection-only; contact admin@example.local)';
+const DEFAULT_UA =
+  'LeadGeneratorBot/1.0 (+https://example.local; collection-only; contact admin@example.local)';
+
+type RobotsTxt = {
+  isAllowed(url: string, ua?: string): boolean | undefined;
+};
+
+const parseRobotsTxt = robotsParser as unknown as (
+  url: string,
+  robotstxt: string,
+) => RobotsTxt;
 
 function isPrivateIpAddress(address: string): boolean {
   if (isIP(address) === 4) {
     const parts = address.split('.').map((part) => Number.parseInt(part, 10));
     const [a, b] = parts;
-    if (a === 10 || a === 127 || a === 0 || a === 169 && b === 254) return true;
+    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254))
+      return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
@@ -44,7 +54,10 @@ export class ScraperService {
   private readonly maxDelayMs: number;
   private readonly requireTermsAllow: boolean;
   private readonly requireAllowlist: boolean;
-  private readonly complianceCache = new Map<string, { allowed: boolean; reason: string }>();
+  private readonly complianceCache = new Map<
+    string,
+    { allowed: boolean; reason: string }
+  >();
 
   constructor(
     private readonly config: ConfigService,
@@ -53,18 +66,26 @@ export class ScraperService {
     @InjectRepository(PlatformSettings)
     private readonly settingsRepo: Repository<PlatformSettings>,
   ) {
-    this.userAgent = this.config.get<string>('SCRAPER_USER_AGENT') ?? DEFAULT_UA;
+    this.userAgent =
+      this.config.get<string>('SCRAPER_USER_AGENT') ?? DEFAULT_UA;
     this.minDelayMs = Number(this.config.get('SCRAPER_DELAY_MS_MIN') ?? 500);
     this.maxDelayMs = Number(this.config.get('SCRAPER_DELAY_MS_MAX') ?? 1500);
-    this.requireTermsAllow = String(this.config.get('SCRAPER_REQUIRE_TERMS_ALLOW') ?? 'true') !== 'false';
-    this.requireAllowlist = String(this.config.get('SCRAPER_REQUIRE_DOMAIN_ALLOWLIST') ?? 'true') !== 'false';
+    this.requireTermsAllow =
+      String(this.config.get('SCRAPER_REQUIRE_TERMS_ALLOW') ?? 'true') !==
+      'false';
+    this.requireAllowlist =
+      String(this.config.get('SCRAPER_REQUIRE_DOMAIN_ALLOWLIST') ?? 'true') !==
+      'false';
   }
 
   getUserAgent(): string {
     return this.userAgent;
   }
 
-  getCompliancePolicy(): { requireAllowlist: boolean; requireTermsAllow: boolean } {
+  getCompliancePolicy(): {
+    requireAllowlist: boolean;
+    requireTermsAllow: boolean;
+  } {
     return {
       requireAllowlist: this.requireAllowlist,
       requireTermsAllow: this.requireTermsAllow,
@@ -90,7 +111,7 @@ export class ScraperService {
         signal: AbortSignal.timeout(15_000),
       });
       const body = res.ok ? await res.text() : '';
-      const robots = robotsParser(robotsUrl, body);
+      const robots = parseRobotsTxt(robotsUrl, body);
       const allowed = robots.isAllowed(url, this.userAgent);
       if (allowed === false) {
         this.logger.warn(`robots.txt disallows ${url} for ${this.userAgent}`);
@@ -102,7 +123,9 @@ export class ScraperService {
     }
   }
 
-  async isWebsiteCrawlAllowed(url: string): Promise<{ allowed: boolean; reason: string }> {
+  async isWebsiteCrawlAllowed(
+    url: string,
+  ): Promise<{ allowed: boolean; reason: string }> {
     let target: URL;
     try {
       target = new URL(url);
@@ -115,7 +138,10 @@ export class ScraperService {
     if (cached) return cached;
 
     if (!(await this.isSafeNetworkTarget(target))) {
-      const denied = { allowed: false, reason: 'unsafe_private_network_target' };
+      const denied = {
+        allowed: false,
+        reason: 'unsafe_private_network_target',
+      };
       this.complianceCache.set(host, denied);
       await this.recordDecision(host, url, denied.allowed, denied.reason);
       return denied;
@@ -172,7 +198,11 @@ export class ScraperService {
     });
   }
 
-  async addComplianceDecision(url: string, allowed: boolean, reason: string): Promise<void> {
+  async addComplianceDecision(
+    url: string,
+    allowed: boolean,
+    reason: string,
+  ): Promise<void> {
     let host = 'discovery';
     try {
       const u = new URL(url);
@@ -195,12 +225,19 @@ export class ScraperService {
     return domains.some((d) => host === d || host.endsWith(`.${d}`));
   }
 
-  private async recordDecision(host: string, url: string, allowed: boolean, reason: string): Promise<void> {
+  private async recordDecision(
+    host: string,
+    url: string,
+    allowed: boolean,
+    reason: string,
+  ): Promise<void> {
     try {
       const row = this.decisions.create({ host, url, allowed, reason });
       await this.decisions.save(row);
     } catch (err) {
-      this.logger.warn(`Failed to persist compliance decision for ${url}: ${String(err)}`);
+      this.logger.warn(
+        `Failed to persist compliance decision for ${url}: ${String(err)}`,
+      );
     }
   }
 
@@ -228,8 +265,13 @@ export class ScraperService {
           signal: AbortSignal.timeout(12_000),
         });
         if (!res.ok) continue;
-        const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
-        if (!contentType.includes('text/html') && !contentType.includes('text/plain')) continue;
+        const contentType =
+          res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (
+          !contentType.includes('text/html') &&
+          !contentType.includes('text/plain')
+        )
+          continue;
         const body = await res.text();
         if (body.trim().length < 120) continue;
         return body;
@@ -250,17 +292,28 @@ export class ScraperService {
   }
 
   private async isSafeNetworkTarget(target: URL): Promise<boolean> {
-    if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+    if (target.protocol !== 'http:' && target.protocol !== 'https:')
+      return false;
 
     const hostname = target.hostname.toLowerCase().replace(/\.$/, '');
-    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost')) return false;
+    if (
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost')
+    )
+      return false;
     if (isPrivateIpAddress(hostname)) return false;
 
     try {
       const records = await lookup(hostname, { all: true, verbatim: false });
-      return records.length > 0 && records.every((record) => !isPrivateIpAddress(record.address));
+      return (
+        records.length > 0 &&
+        records.every((record) => !isPrivateIpAddress(record.address))
+      );
     } catch (err) {
-      this.logger.warn(`DNS safety lookup failed for ${hostname}: ${String(err)}`);
+      this.logger.warn(
+        `DNS safety lookup failed for ${hostname}: ${String(err)}`,
+      );
       return false;
     }
   }

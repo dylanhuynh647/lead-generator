@@ -1,4 +1,8 @@
-import { CrawlJobConfig, EmailMapRecord, EmailSourceConfig } from '../email-engine.types';
+import {
+  CrawlJobConfig,
+  EmailMapRecord,
+  EmailSourceConfig,
+} from '../email-engine.types';
 
 export type AdapterMapInput = {
   source: EmailSourceConfig;

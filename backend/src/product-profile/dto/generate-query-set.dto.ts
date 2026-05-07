@@ -1,5 +1,12 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { sanitizeShortText } from '../../common/sanitize-input';
 
 export type QueryGenerationModeDto = 'standard' | 'extended';
@@ -37,4 +44,28 @@ export class GenerateQuerySetDto {
   @IsOptional()
   @IsIn(['standard', 'extended'])
   generationMode?: QueryGenerationModeDto;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  pricePerUnit?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 120))
+  @IsString()
+  @MaxLength(120)
+  sourcedFrom?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  availableQuantity?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => sanitizeShortText(value, 80))
+  @IsString()
+  @MaxLength(80)
+  minimumOrderQuantity?: string;
 }

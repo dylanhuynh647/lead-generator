@@ -9,9 +9,20 @@ export type FundingStage =
   | 'Public'
   | 'Unknown';
 
-export type HeadcountBand = '1-10' | '11-50' | '51-200' | '201-1000' | '1000+' | 'unknown';
+export type HeadcountBand =
+  | '1-10'
+  | '11-50'
+  | '51-200'
+  | '201-1000'
+  | '1000+'
+  | 'unknown';
 
-export type TriggerMode = 'real_time' | 'batch' | 'scheduled' | 'on_demand' | 'icp_rescore';
+export type TriggerMode =
+  | 'real_time'
+  | 'batch'
+  | 'scheduled'
+  | 'on_demand'
+  | 'icp_rescore';
 
 export type WholesaleSignalName =
   | 'business_model'
@@ -120,6 +131,7 @@ export type IcpConfigShape = {
 
 export type ScoringContext = {
   icp: IcpConfigShape;
+  productRubric?: Array<{ criterion: string; weight: number }>;
   domain: string;
   companyName: string;
   collectors: CollectorResult[];
@@ -153,7 +165,12 @@ export type CompanyFitComputation = {
   vertical_matched: string[];
   wholesale_posture_score: number;
   wholesale_signals: Array<{ signal: WholesaleSignalName; confidence: number }>;
-  tech_stack: Array<{ name: string; category: string; is_competitor: boolean; is_compatible: boolean }>;
+  tech_stack: Array<{
+    name: string;
+    category: string;
+    is_competitor: boolean;
+    is_compatible: boolean;
+  }>;
   funding_stage: FundingStage;
   contacts_from_company: Array<{
     address: string;

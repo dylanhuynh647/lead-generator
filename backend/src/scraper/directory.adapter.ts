@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { LeadSourceType } from '../entities/enums';
 import { ApolloCsvLookupService } from './apollo-csv-lookup.service';
 import { WebsiteAdapter, type WebsiteLeadPayload } from './website.adapter';
+import { clampInt, mapConcurrent } from './rate-limiter.util';
 
 @Injectable()
 export class DirectoryAdapter {
@@ -15,15 +16,64 @@ export class DirectoryAdapter {
   ) {}
 
   private maxMatches(): number {
-    return Math.max(1, Math.min(250, Number(this.config.get('SCRAPER_APOLLO_MAX_MATCHES') ?? 50)));
+    return Math.max(
+      1,
+      Math.min(
+        250,
+        Number(this.config.get('SCRAPER_APOLLO_MAX_MATCHES') ?? 20),
+      ),
+    );
   }
 
   private maxWebsiteCrawls(): number {
-    return Math.max(0, Math.min(50, Number(this.config.get('SCRAPER_APOLLO_CRAWL_LIMIT') ?? 10)));
+    return Math.max(
+      0,
+      Math.min(75, Number(this.config.get('SCRAPER_APOLLO_CRAWL_LIMIT') ?? 8)),
+    );
   }
 
   private crawlTimeoutMs(): number {
-    return Number(this.config.get('SCRAPER_APOLLO_CRAWL_TIMEOUT_MS') ?? 10_000);
+    return Number(this.config.get('SCRAPER_APOLLO_CRAWL_TIMEOUT_MS') ?? 6_000);
+  }
+
+  private crawlConcurrency(): number {
+    return clampInt(
+      this.config.get('SCRAPER_APOLLO_CRAWL_CONCURRENCY'),
+      4,
+      1,
+      12,
+    );
+  }
+
+  private hostFrom(value: string | null | undefined): string | null {
+    const raw = String(value ?? '').trim();
+    if (!raw) return null;
+    try {
+      return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
+        .hostname.replace(/^www\./i, '')
+        .toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  private isDirectoryOrListingHost(value: string | null | undefined): boolean {
+    const host = this.hostFrom(value);
+    if (!host) return false;
+    return /(apollo\.local|apollo\.io|linkedin\.com|facebook\.com|instagram\.com|yelp\.|yellowpages\.|411\.ca|bbb\.org|zoominfo\.com|crunchbase\.com|dnb\.com|opencorporates\.com|mapquest\.com|google\.com|bing\.com|duckduckgo\.com)/i.test(
+      host,
+    );
+  }
+
+  private sameCompanyHost(
+    left: string | null | undefined,
+    right: string | null | undefined,
+  ): boolean {
+    const a = this.hostFrom(left);
+    const b = this.hostFrom(right);
+    if (!a || !b) return false;
+    const root = (host: string) => host.split('.').slice(-2).join('.');
+    return root(a) === root(b);
   }
 
   async searchToLeads(query: string): Promise<WebsiteLeadPayload[]> {
@@ -36,19 +86,32 @@ export class DirectoryAdapter {
       return [];
     }
 
-    const leads: WebsiteLeadPayload[] = [];
-    let crawlsUsed = 0;
     const crawlLimit = this.maxWebsiteCrawls();
+    const crawlableIds = new Set(
+      matches
+        .filter(
+          (match) =>
+            match.website && !this.isDirectoryOrListingHost(match.website),
+        )
+        .slice(0, crawlLimit)
+        .map((match) => match.id),
+    );
+    const crawlsUsed = crawlableIds.size;
 
-    for (const match of matches) {
+    const leads = await mapConcurrent(
+      matches,
+      this.crawlConcurrency(),
+      async (match): Promise<WebsiteLeadPayload> => {
       const fallback = this.buildFallbackLead(match, q);
       const website = match.website;
-      if (!website || crawlsUsed >= crawlLimit) {
-        leads.push(fallback);
-        continue;
+      if (
+        !website ||
+        !crawlableIds.has(match.id) ||
+        this.isDirectoryOrListingHost(website)
+      ) {
+        return fallback;
       }
 
-      crawlsUsed += 1;
       const crawled = await withTimeout(
         this.website.crawlFromSeed(website, {
           sourceType: LeadSourceType.DIRECTORY,
@@ -63,18 +126,33 @@ export class DirectoryAdapter {
       ).catch(() => null);
 
       if (!crawled) {
-        leads.push(fallback);
-        continue;
+        return fallback;
+      }
+
+      if (
+        match.domain &&
+        crawled.domain &&
+        !this.sameCompanyHost(match.domain, crawled.domain)
+      ) {
+        this.logger.debug(
+          `Directory crawl domain mismatch for ${match.companyName}: match=${match.domain}, crawled=${crawled.domain}`,
+        );
+        return fallback;
       }
 
       if (!crawled.initialSummary) {
         crawled.initialSummary = fallback.initialSummary;
       }
+      crawled.companyName = match.companyName;
+      crawled.domain = match.domain ?? crawled.domain;
+      crawled.sourceUrl = fallback.sourceUrl;
+      crawled.consentBasisUrl = crawled.consentBasisUrl ?? fallback.sourceUrl;
       if (!crawled.employeeCount && match.employeeCount) {
         crawled.employeeCount = match.employeeCount;
       }
-      leads.push(crawled);
-    }
+      return crawled;
+      },
+    );
 
     this.logger.log(
       `Apollo lookup for "${q}": matches=${matches.length}, websiteCrawls=${Math.min(crawlsUsed, crawlLimit)}, leads=${leads.length}`,
@@ -110,7 +188,10 @@ export class DirectoryAdapter {
     },
     query: string,
   ): WebsiteLeadPayload {
-    const sourceUrl = match.website ?? `https://apollo.local/company/${match.id}`;
+    const sourceUrl =
+      match.website && !this.isDirectoryOrListingHost(match.website)
+        ? match.website
+        : `https://apollo.local/company/${match.id}`;
     const summaryBits = [
       `Apollo CSV match for query: ${query}`,
       match.industry ? `Industry: ${match.industry}` : null,
@@ -135,7 +216,10 @@ export class DirectoryAdapter {
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let handle: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);

@@ -14,9 +14,19 @@ import { EmailMessageRecord } from '../entities/email-message-record.entity';
 import { CompanyFitRecord } from '../entities/company-fit-record.entity';
 import { CompanyFitRunLog } from '../entities/company-fit-run-log.entity';
 import { IcpConfig } from '../entities/icp-config.entity';
+import { QuerySet } from '../entities/query-set.entity';
+import { ScrapeJob } from '../entities/scrape-job.entity';
 import { computeCompanyFit } from './company-fit.scoring';
-import { companyFitJobId, CompanyFitQueuePayload, QUEUE_COMPANY_FIT } from './company-fit.queue';
-import { CollectorResult, IcpConfigShape, TriggerMode } from './company-fit.types';
+import {
+  companyFitJobId,
+  CompanyFitQueuePayload,
+  QUEUE_COMPANY_FIT,
+} from './company-fit.queue';
+import {
+  CollectorResult,
+  IcpConfigShape,
+  TriggerMode,
+} from './company-fit.types';
 import {
   canonicalRootDomain,
   confidenceRound,
@@ -34,7 +44,10 @@ import { UpsertIcpConfigDto } from './dto/upsert-icp-config.dto';
 import { EmailContentCollector } from './collectors/email-content.collector';
 import { EmailMetadataCollector } from './collectors/email-metadata.collector';
 import { LinkIntelCollector } from './collectors/link-intel.collector';
-import { CollectorContext, SignalCollector } from './collectors/signal-collector.interface';
+import {
+  CollectorContext,
+  SignalCollector,
+} from './collectors/signal-collector.interface';
 
 type ProviderCircuit = {
   events: Array<{ ts: number; ok: boolean }>;
@@ -55,6 +68,10 @@ export class CompanyFitService implements OnModuleInit {
     private readonly icpConfigs: Repository<IcpConfig>,
     @InjectRepository(EmailMessageRecord)
     private readonly emailRecords: Repository<EmailMessageRecord>,
+    @InjectRepository(QuerySet)
+    private readonly querySets: Repository<QuerySet>,
+    @InjectRepository(ScrapeJob)
+    private readonly scrapeJobs: Repository<ScrapeJob>,
     @InjectQueue(QUEUE_COMPANY_FIT)
     private readonly queue: Queue<CompanyFitQueuePayload>,
     private readonly config: ConfigService,
@@ -79,7 +96,13 @@ export class CompanyFitService implements OnModuleInit {
       headcountIdealMax: 200,
       competitorTools: [],
       compatibleTools: [],
-      wholesaleIndicators: ['agency', 'reseller', 'systems integrator', 'MSP', 'white-label'],
+      wholesaleIndicators: [
+        'agency',
+        'reseller',
+        'systems integrator',
+        'MSP',
+        'white-label',
+      ],
       excludedDomains: [],
       weights: {
         product_alignment: 0.35,
@@ -96,23 +119,34 @@ export class CompanyFitService implements OnModuleInit {
   async listRecords(query: CompanyFitQueryDto): Promise<CompanyFitRecord[]> {
     const limit = query.limit ?? 100;
     const where = query.fitBand ? { fitBand: query.fitBand } : {};
-    return this.records.find({ where, take: limit, order: { fitScore: 'DESC', enrichedAt: 'DESC' } });
+    return this.records.find({
+      where,
+      take: limit,
+      order: { fitScore: 'DESC', enrichedAt: 'DESC' },
+    });
   }
 
   async getRecordByDomain(domain: string): Promise<CompanyFitRecord> {
     const canonical = canonicalRootDomain(domain);
     const row = await this.records.findOne({ where: { domain: canonical } });
     if (!row) {
-      throw new NotFoundException(`No fit record found for domain: ${canonical}`);
+      throw new NotFoundException(
+        `No fit record found for domain: ${canonical}`,
+      );
     }
     return row;
   }
 
   async getActiveIcp(): Promise<IcpConfig> {
-    const active = await this.icpConfigs.findOne({ where: { isActive: true }, order: { updatedAt: 'DESC' } });
+    const active = await this.icpConfigs.findOne({
+      where: { isActive: true },
+      order: { updatedAt: 'DESC' },
+    });
     if (active) return active;
 
-    const fallback = await this.icpConfigs.findOne({ order: { updatedAt: 'DESC' } });
+    const fallback = await this.icpConfigs.findOne({
+      order: { updatedAt: 'DESC' },
+    });
     if (!fallback) {
       throw new NotFoundException('No ICP config found');
     }
@@ -129,7 +163,9 @@ export class CompanyFitService implements OnModuleInit {
 
     await this.icpConfigs.update({ isActive: true }, { isActive: false });
 
-    const existing = await this.icpConfigs.findOne({ where: { version: dto.version } });
+    const existing = await this.icpConfigs.findOne({
+      where: { version: dto.version },
+    });
     const row = existing ?? this.icpConfigs.create();
     row.version = dto.version;
     row.productName = dto.product_name.trim();
@@ -163,7 +199,9 @@ export class CompanyFitService implements OnModuleInit {
     return saved;
   }
 
-  async enqueueOnDemand(dto: TriggerOnDemandDto): Promise<{ queued: boolean; jobId: string }> {
+  async enqueueOnDemand(
+    dto: TriggerOnDemandDto,
+  ): Promise<{ queued: boolean; jobId: string }> {
     if (!dto.domain && !dto.contactId) {
       throw new BadRequestException('Either domain or contactId is required');
     }
@@ -183,8 +221,12 @@ export class CompanyFitService implements OnModuleInit {
     return { queued: true, jobId: String(job.id) };
   }
 
-  async enqueueRealTime(dto: TriggerRealTimeDto): Promise<{ queued: boolean; jobId: string }> {
-    const key = dto.recordId ?? `${dto.sender?.address ?? 'unknown'}:${dto.timestamp_received}`;
+  async enqueueRealTime(
+    dto: TriggerRealTimeDto,
+  ): Promise<{ queued: boolean; jobId: string }> {
+    const key =
+      dto.recordId ??
+      `${dto.sender?.address ?? 'unknown'}:${dto.timestamp_received}`;
     const job = await this.queue.add(
       'company-fit',
       {
@@ -200,9 +242,15 @@ export class CompanyFitService implements OnModuleInit {
     return { queued: true, jobId: String(job.id) };
   }
 
-  async enqueueBatch(dto: TriggerBatchDto): Promise<{ queued: number; jobId: string }> {
-    const explicitDomains = Array.from(new Set((dto.domains ?? []).map((domain) => canonicalRootDomain(domain))));
-    const domains = explicitDomains.length ? explicitDomains : await this.discoverDomainsFromContacts(1000);
+  async enqueueBatch(
+    dto: TriggerBatchDto,
+  ): Promise<{ queued: number; jobId: string }> {
+    const explicitDomains = Array.from(
+      new Set((dto.domains ?? []).map((domain) => canonicalRootDomain(domain))),
+    );
+    const domains = explicitDomains.length
+      ? explicitDomains
+      : await this.discoverDomainsFromContacts(1000);
     const key = dto.scrapeJobId ?? hashKey(domains.slice().sort().join(','));
 
     const job = await this.queue.add(
@@ -219,13 +267,20 @@ export class CompanyFitService implements OnModuleInit {
     return { queued: domains.length, jobId: String(job.id) };
   }
 
-  async enqueueScheduled(dto: TriggerScheduledDto): Promise<{ queued: boolean; jobId: string }> {
+  async enqueueScheduled(
+    dto: TriggerScheduledDto,
+  ): Promise<{ queued: boolean; jobId: string }> {
     const staleDays = dto.staleDays ?? 30;
     const limit = dto.limit ?? 500;
     const job = await this.queue.add(
       'company-fit',
       { mode: 'scheduled', staleDays, limit },
-      { jobId: companyFitJobId('scheduled', hashKey(`${staleDays}-${limit}:${Date.now()}`)) },
+      {
+        jobId: companyFitJobId(
+          'scheduled',
+          hashKey(`${staleDays}-${limit}:${Date.now()}`),
+        ),
+      },
     );
 
     return { queued: true, jobId: String(job.id) };
@@ -253,27 +308,39 @@ export class CompanyFitService implements OnModuleInit {
     }
   }
 
-  private async runRealTime(payload: Extract<CompanyFitQueuePayload, { mode: 'real_time' }>): Promise<void> {
+  private async runRealTime(
+    payload: Extract<CompanyFitQueuePayload, { mode: 'real_time' }>,
+  ): Promise<void> {
     if (payload.recordId) {
-      const record = await this.emailRecords.findOne({ where: { id: payload.recordId } });
+      const record = await this.emailRecords.findOne({
+        where: { id: payload.recordId },
+      });
       if (!record || record.isAutomated) return;
       const senderAddress = this.senderAddress(record.sender);
       if (!senderAddress) return;
       const domain = extractDomainFromEmail(senderAddress);
       if (!domain) return;
-      await this.enrichDomain(domain, 'real_time', { force: payload.force ?? false });
+      await this.enrichDomain(domain, 'real_time', {
+        force: payload.force ?? false,
+      });
       return;
     }
 
     if (!payload.senderAddress) return;
     const domain = extractDomainFromEmail(payload.senderAddress);
     if (!domain) return;
-    await this.enrichDomain(domain, 'real_time', { force: payload.force ?? false });
+    await this.enrichDomain(domain, 'real_time', {
+      force: payload.force ?? false,
+    });
   }
 
-  private async runOnDemand(payload: Extract<CompanyFitQueuePayload, { mode: 'on_demand' }>): Promise<void> {
+  private async runOnDemand(
+    payload: Extract<CompanyFitQueuePayload, { mode: 'on_demand' }>,
+  ): Promise<void> {
     if (payload.domain) {
-      await this.enrichDomain(payload.domain, 'on_demand', { force: payload.force ?? false });
+      await this.enrichDomain(payload.domain, 'on_demand', {
+        force: payload.force ?? false,
+      });
       return;
     }
 
@@ -281,35 +348,56 @@ export class CompanyFitService implements OnModuleInit {
       throw new BadRequestException('on_demand requires domain or contactId');
     }
 
-    const record = await this.emailRecords.findOne({ where: { id: payload.contactId } });
+    const record = await this.emailRecords.findOne({
+      where: { id: payload.contactId },
+    });
     if (!record) {
-      throw new NotFoundException(`Contact record not found: ${payload.contactId}`);
+      throw new NotFoundException(
+        `Contact record not found: ${payload.contactId}`,
+      );
     }
 
     const senderAddress = this.senderAddress(record.sender);
     if (!senderAddress) {
-      throw new BadRequestException(`Contact ${payload.contactId} does not have sender.address`);
+      throw new BadRequestException(
+        `Contact ${payload.contactId} does not have sender.address`,
+      );
     }
 
     const domain = extractDomainFromEmail(senderAddress);
     if (!domain) {
-      throw new BadRequestException(`Unable to extract domain from sender: ${senderAddress}`);
+      throw new BadRequestException(
+        `Unable to extract domain from sender: ${senderAddress}`,
+      );
     }
 
-    await this.enrichDomain(domain, 'on_demand', { force: payload.force ?? false });
+    await this.enrichDomain(domain, 'on_demand', {
+      force: payload.force ?? false,
+    });
   }
 
-  private async runBatch(payload: Extract<CompanyFitQueuePayload, { mode: 'batch' }>): Promise<void> {
-    const domains = payload.domains?.length ? payload.domains : await this.discoverDomainsFromContacts(2000);
+  private async runBatch(
+    payload: Extract<CompanyFitQueuePayload, { mode: 'batch' }>,
+  ): Promise<void> {
+    const domains = payload.domains?.length
+      ? payload.domains
+      : await this.discoverDomainsFromContacts(2000);
     for (const domain of domains) {
-      await this.enrichDomain(domain, 'batch', { force: payload.force ?? false });
+      await this.enrichDomain(domain, 'batch', {
+        force: payload.force ?? false,
+        scrapeJobId: payload.scrapeJobId,
+      });
     }
   }
 
-  private async runScheduled(payload: Extract<CompanyFitQueuePayload, { mode: 'scheduled' }>): Promise<void> {
+  private async runScheduled(
+    payload: Extract<CompanyFitQueuePayload, { mode: 'scheduled' }>,
+  ): Promise<void> {
     const staleDays = payload.staleDays ?? 30;
     const limit = payload.limit ?? 500;
-    const staleThreshold = new Date(Date.now() - staleDays * 24 * 60 * 60 * 1000);
+    const staleThreshold = new Date(
+      Date.now() - staleDays * 24 * 60 * 60 * 1000,
+    );
 
     const stale = await this.records.find({
       where: {
@@ -320,7 +408,9 @@ export class CompanyFitService implements OnModuleInit {
     });
 
     const staleDomains = stale.map((row) => row.domain);
-    const fallbackDomains = staleDomains.length ? staleDomains : await this.discoverDomainsFromContacts(limit);
+    const fallbackDomains = staleDomains.length
+      ? staleDomains
+      : await this.discoverDomainsFromContacts(limit);
 
     for (const domain of fallbackDomains) {
       await this.enrichDomain(domain, 'scheduled', { force: true });
@@ -328,17 +418,30 @@ export class CompanyFitService implements OnModuleInit {
   }
 
   private async runIcpRescore(icpVersion: string): Promise<void> {
-    const domains = await this.records.find({ select: { domain: true }, order: { updatedAt: 'DESC' }, take: 100000 });
-    const unique = Array.from(new Set(domains.map((row) => row.domain).filter(Boolean)));
+    const domains = await this.records.find({
+      select: { domain: true },
+      order: { updatedAt: 'DESC' },
+      take: 100000,
+    });
+    const unique = Array.from(
+      new Set(domains.map((row) => row.domain).filter(Boolean)),
+    );
     for (const domain of unique) {
-      await this.enrichDomain(domain, 'icp_rescore', { force: true, overrideIcpVersion: icpVersion });
+      await this.enrichDomain(domain, 'icp_rescore', {
+        force: true,
+        overrideIcpVersion: icpVersion,
+      });
     }
   }
 
   private async enrichDomain(
     domainInput: string,
     triggerMode: TriggerMode,
-    options: { force: boolean; overrideIcpVersion?: string },
+    options: {
+      force: boolean;
+      overrideIcpVersion?: string;
+      scrapeJobId?: string;
+    },
   ): Promise<void> {
     const now = new Date();
     const domain = canonicalRootDomain(domainInput);
@@ -347,6 +450,7 @@ export class CompanyFitService implements OnModuleInit {
 
     const activeIcp = await this.resolveIcp(options.overrideIcpVersion);
     const icp = this.toIcpShape(activeIcp);
+    const productRubric = await this.resolveProductRubric(options.scrapeJobId);
 
     const skipReason = this.skipReason(domain, icp.excluded_domains);
     if (skipReason) {
@@ -388,7 +492,11 @@ export class CompanyFitService implements OnModuleInit {
           sources: existing.sourcesUsed,
           providerErrors: [],
           conflicts: [],
-          scoreOutput: { cache: true, fit_score: existing.fitScore, fit_band: existing.fitBand },
+          scoreOutput: {
+            cache: true,
+            fit_score: existing.fitScore,
+            fit_band: existing.fitBand,
+          },
           errorMessage: null,
         });
         return;
@@ -397,17 +505,32 @@ export class CompanyFitService implements OnModuleInit {
 
     const companyRecords = await this.findDomainRecords(domain);
     const collectors = this.collectors();
-    const budgetMax = Number(this.config.get('COMPANY_FIT_MAX_COST_UNITS') ?? 10);
+    const budgetMax = Number(
+      this.config.get('COMPANY_FIT_MAX_COST_UNITS') ?? 10,
+    );
 
-    const providerRuns = await this.runCollectors(collectors, {
-      domain,
-      records: companyRecords,
-      icp,
-      now,
-    }, budgetMax);
+    const providerRuns = await this.runCollectors(
+      collectors,
+      {
+        domain,
+        records: companyRecords,
+        icp,
+        now,
+      },
+      budgetMax,
+    );
 
     const successfulCollectors = providerRuns
-      .filter((entry): entry is { provider: string; status: 'ok'; result: CollectorResult; attempts: number } => entry.status === 'ok')
+      .filter(
+        (
+          entry,
+        ): entry is {
+          provider: string;
+          status: 'ok';
+          result: CollectorResult;
+          attempts: number;
+        } => entry.status === 'ok',
+      )
       .map((entry) => entry.result);
 
     const providerErrors = providerRuns
@@ -418,13 +541,16 @@ export class CompanyFitService implements OnModuleInit {
         attempts: entry.attempts,
       }));
 
-    const conflictMessages = providerErrors.map((error) => `${error.provider}: ${error.error}`);
+    const conflictMessages = providerErrors.map(
+      (error) => `${error.provider}: ${error.error}`,
+    );
 
     const companyName = this.resolveCompanyName(domain, successfulCollectors);
     const scored = computeCompanyFit({
       domain,
       companyName,
       icp,
+      productRubric,
       collectors: successfulCollectors,
       conflicts: conflictMessages,
     });
@@ -461,7 +587,10 @@ export class CompanyFitService implements OnModuleInit {
 
     await this.records.save(row);
 
-    const totalCost = successfulCollectors.reduce((sum, collector) => sum + collector.costUnits, 0);
+    const totalCost = successfulCollectors.reduce(
+      (sum, collector) => sum + collector.costUnits,
+      0,
+    );
     await this.logRun({
       domain,
       triggerMode,
@@ -483,7 +612,37 @@ export class CompanyFitService implements OnModuleInit {
   }
 
   private collectors(): SignalCollector[] {
-    return [this.emailMetadataCollector, this.emailContentCollector, this.linkIntelCollector];
+    return [
+      this.emailMetadataCollector,
+      this.emailContentCollector,
+      this.linkIntelCollector,
+    ];
+  }
+
+  private async resolveProductRubric(
+    scrapeJobId?: string,
+  ): Promise<Array<{ criterion: string; weight: number }> | undefined> {
+    if (!scrapeJobId) return undefined;
+    const scrapeJob = await this.scrapeJobs.findOne({
+      where: { id: scrapeJobId },
+    });
+    if (!scrapeJob?.querySetId) return undefined;
+    const querySet = await this.querySets.findOne({
+      where: { id: scrapeJob.querySetId },
+    });
+    const rubric = querySet?.icpScoringRubric;
+    if (!Array.isArray(rubric) || rubric.length === 0) return undefined;
+    return rubric
+      .map((row) => ({
+        criterion: String(row?.criterion ?? '').trim(),
+        weight: Number(row?.weight ?? 0),
+      }))
+      .filter(
+        (row) =>
+          row.criterion.length > 0 &&
+          Number.isFinite(row.weight) &&
+          row.weight > 0,
+      );
   }
 
   private async runCollectors(
@@ -492,13 +651,33 @@ export class CompanyFitService implements OnModuleInit {
     budgetMax: number,
   ): Promise<
     Array<
-      | { provider: string; status: 'ok'; result: CollectorResult; attempts: number }
-      | { provider: string; status: 'failed' | 'circuit_open' | 'budget_exceeded'; error: string; attempts: number }
+      | {
+          provider: string;
+          status: 'ok';
+          result: CollectorResult;
+          attempts: number;
+        }
+      | {
+          provider: string;
+          status: 'failed' | 'circuit_open' | 'budget_exceeded';
+          error: string;
+          attempts: number;
+        }
     >
   > {
     const out: Array<
-      | { provider: string; status: 'ok'; result: CollectorResult; attempts: number }
-      | { provider: string; status: 'failed' | 'circuit_open' | 'budget_exceeded'; error: string; attempts: number }
+      | {
+          provider: string;
+          status: 'ok';
+          result: CollectorResult;
+          attempts: number;
+        }
+      | {
+          provider: string;
+          status: 'failed' | 'circuit_open' | 'budget_exceeded';
+          error: string;
+          attempts: number;
+        }
     > = [];
 
     let spent = 0;
@@ -537,7 +716,12 @@ export class CompanyFitService implements OnModuleInit {
             const result = await collector.collect(context);
             spent += collector.costUnits;
             this.recordProviderResult(collector.provider, true);
-            out.push({ provider: collector.provider, status: 'ok', result, attempts: attempt + 1 });
+            out.push({
+              provider: collector.provider,
+              status: 'ok',
+              result,
+              attempts: attempt + 1,
+            });
             return;
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err);
@@ -545,7 +729,12 @@ export class CompanyFitService implements OnModuleInit {
         }
 
         this.recordProviderResult(collector.provider, false);
-        out.push({ provider: collector.provider, status: 'failed', error: lastError, attempts: 5 });
+        out.push({
+          provider: collector.provider,
+          status: 'failed',
+          error: lastError,
+          attempts: 5,
+        });
       }),
     );
 
@@ -561,7 +750,10 @@ export class CompanyFitService implements OnModuleInit {
   private recordProviderResult(provider: string, ok: boolean): void {
     const now = Date.now();
     const windowMs = 60_000;
-    const entry = this.providerCircuit.get(provider) ?? { events: [], openUntil: 0 };
+    const entry = this.providerCircuit.get(provider) ?? {
+      events: [],
+      openUntil: 0,
+    };
     entry.events.push({ ts: now, ok });
     entry.events = entry.events.filter((event) => now - event.ts <= windowMs);
 
@@ -571,7 +763,9 @@ export class CompanyFitService implements OnModuleInit {
 
     if (total >= 5 && errorRate > 0.2) {
       entry.openUntil = now + windowMs;
-      this.logger.warn(`Provider ${provider} circuit opened for 60s (error_rate=${errorRate.toFixed(2)})`);
+      this.logger.warn(
+        `Provider ${provider} circuit opened for 60s (error_rate=${errorRate.toFixed(2)})`,
+      );
     }
 
     this.providerCircuit.set(provider, entry);
@@ -606,7 +800,9 @@ export class CompanyFitService implements OnModuleInit {
   }
 
   private senderAddress(sender: Record<string, unknown>): string | null {
-    const address = String((sender as Record<string, unknown>).address ?? '').trim().toLowerCase();
+    const address = String((sender as Record<string, unknown>).address ?? '')
+      .trim()
+      .toLowerCase();
     return address || null;
   }
 
@@ -622,7 +818,9 @@ export class CompanyFitService implements OnModuleInit {
     }
 
     const excluded = new Set(this.normalizeDomainList(excludedDomains));
-    const internalFromEnv = String(this.config.get('COMPANY_FIT_INTERNAL_DOMAINS') ?? '')
+    const internalFromEnv = String(
+      this.config.get('COMPANY_FIT_INTERNAL_DOMAINS') ?? '',
+    )
       .split(',')
       .map((v) => v.trim().toLowerCase())
       .filter(Boolean);
@@ -630,8 +828,16 @@ export class CompanyFitService implements OnModuleInit {
       excluded.add(canonicalRootDomain(entry));
     }
 
-    const senderEmail = String(this.config.get('OUTREACH_SENDER_EMAIL') ?? this.config.get('OUTREACH_FROM_EMAIL') ?? '').trim().toLowerCase();
-    const internalSenderDomain = senderEmail ? extractDomainFromEmail(senderEmail) : null;
+    const senderEmail = String(
+      this.config.get('OUTREACH_SENDER_EMAIL') ??
+        this.config.get('OUTREACH_FROM_EMAIL') ??
+        '',
+    )
+      .trim()
+      .toLowerCase();
+    const internalSenderDomain = senderEmail
+      ? extractDomainFromEmail(senderEmail)
+      : null;
     if (internalSenderDomain) {
       excluded.add(canonicalRootDomain(internalSenderDomain));
     }
@@ -660,7 +866,9 @@ export class CompanyFitService implements OnModuleInit {
     return Array.from(new Set(domains));
   }
 
-  private async findDomainRecords(domain: string): Promise<EmailMessageRecord[]> {
+  private async findDomainRecords(
+    domain: string,
+  ): Promise<EmailMessageRecord[]> {
     const rows = await this.emailRecords.find({
       where: { isAutomated: false },
       order: { timestampReceived: 'DESC' },
@@ -676,8 +884,14 @@ export class CompanyFitService implements OnModuleInit {
     });
   }
 
-  private resolveCompanyName(domain: string, results: CollectorResult[]): string {
-    const hints = results.flatMap((result) => result.companyNameHints).map((hint) => hint.trim()).filter(Boolean);
+  private resolveCompanyName(
+    domain: string,
+    results: CollectorResult[],
+  ): string {
+    const hints = results
+      .flatMap((result) => result.companyNameHints)
+      .map((hint) => hint.trim())
+      .filter(Boolean);
     if (hints.length === 0) {
       return domain;
     }
@@ -699,28 +913,37 @@ export class CompanyFitService implements OnModuleInit {
       Number(weights.wholesale_posture ?? 0);
 
     if (Math.abs(sum - 1) > 0.00001) {
-      throw new BadRequestException(`ICP weights must sum to 1.0. Got ${sum.toFixed(5)}`);
+      throw new BadRequestException(
+        `ICP weights must sum to 1.0. Got ${sum.toFixed(5)}`,
+      );
     }
   }
 
   private validateIcpBands(dto: UpsertIcpConfigDto): void {
     if (dto.headcount_min > dto.headcount_max) {
-      throw new BadRequestException('headcount_min cannot exceed headcount_max');
+      throw new BadRequestException(
+        'headcount_min cannot exceed headcount_max',
+      );
     }
     if (dto.headcount_ideal_min > dto.headcount_ideal_max) {
-      throw new BadRequestException('headcount_ideal_min cannot exceed headcount_ideal_max');
+      throw new BadRequestException(
+        'headcount_ideal_min cannot exceed headcount_ideal_max',
+      );
     }
-    if (dto.headcount_ideal_min < dto.headcount_min || dto.headcount_ideal_max > dto.headcount_max) {
-      throw new BadRequestException('Ideal headcount band must be inside [headcount_min, headcount_max]');
+    if (
+      dto.headcount_ideal_min < dto.headcount_min ||
+      dto.headcount_ideal_max > dto.headcount_max
+    ) {
+      throw new BadRequestException(
+        'Ideal headcount band must be inside [headcount_min, headcount_max]',
+      );
     }
   }
 
   private normalizeTextList(values: string[]): string[] {
     return Array.from(
       new Set(
-        values
-          .map((value) => value.trim().toLowerCase())
-          .filter(Boolean),
+        values.map((value) => value.trim().toLowerCase()).filter(Boolean),
       ),
     );
   }
@@ -728,9 +951,7 @@ export class CompanyFitService implements OnModuleInit {
   private normalizeDomainList(values: string[]): string[] {
     return Array.from(
       new Set(
-        values
-          .map((value) => canonicalRootDomain(value))
-          .filter(Boolean),
+        values.map((value) => canonicalRootDomain(value)).filter(Boolean),
       ),
     );
   }
@@ -744,7 +965,11 @@ export class CompanyFitService implements OnModuleInit {
     confidence: number;
     costUnits: number;
     sources: string[];
-    providerErrors: Array<{ provider: string; error: string; attempts: number }>;
+    providerErrors: Array<{
+      provider: string;
+      error: string;
+      attempts: number;
+    }>;
     conflicts: string[];
     scoreOutput: Record<string, unknown> | null;
     errorMessage: string | null;

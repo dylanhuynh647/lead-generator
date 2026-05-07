@@ -1,7 +1,12 @@
 import { createReadStream } from 'fs';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { parse } from 'csv-parse';
@@ -20,11 +25,18 @@ export type ApolloLookupResult = {
   sourceFile: string;
 };
 
-type IngestSummary = {
+export type ApolloCsvIngestSummary = {
   processedFiles: number;
   importedRows: number;
   skippedRows: number;
   failedFiles: string[];
+};
+
+export type ApolloCsvUpload = {
+  originalname: string;
+  mimetype?: string;
+  size: number;
+  buffer: Buffer;
 };
 
 @Injectable()
@@ -38,7 +50,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
   private readonly insertBatchSize: number;
 
   private lastSyncAt = 0;
-  private inFlightSync: Promise<IngestSummary> | null = null;
+  private inFlightSync: Promise<ApolloCsvIngestSummary> | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -46,15 +58,32 @@ export class ApolloCsvLookupService implements OnModuleInit {
     private readonly apolloRepo: Repository<ApolloCompany>,
   ) {
     const baseDir =
-      (this.config.get<string>('APOLLO_CSV_BASE_DIR') ?? path.join(process.cwd(), 'data', 'apollo_csv')).trim() ||
-      path.join(process.cwd(), 'data', 'apollo_csv');
+      (
+        this.config.get<string>('APOLLO_CSV_BASE_DIR') ??
+        path.join(process.cwd(), 'data', 'apollo_csv')
+      ).trim() || path.join(process.cwd(), 'data', 'apollo_csv');
 
     this.inboxDir = path.resolve(baseDir, 'inbox');
     this.processedDir = path.resolve(baseDir, 'processed');
     this.failedDir = path.resolve(baseDir, 'failed');
-    this.syncIntervalMs = clampInt(this.config.get('APOLLO_CSV_SYNC_INTERVAL_MS'), 30_000, 3_000, 900_000);
-    this.defaultLookupLimit = clampInt(this.config.get('APOLLO_LOOKUP_MAX_RESULTS'), 20, 1, 200);
-    this.insertBatchSize = clampInt(this.config.get('APOLLO_CSV_IMPORT_BATCH_SIZE'), 500, 50, 2_000);
+    this.syncIntervalMs = clampInt(
+      this.config.get('APOLLO_CSV_SYNC_INTERVAL_MS'),
+      30_000,
+      3_000,
+      900_000,
+    );
+    this.defaultLookupLimit = clampInt(
+      this.config.get('APOLLO_LOOKUP_MAX_RESULTS'),
+      10,
+      1,
+      200,
+    );
+    this.insertBatchSize = clampInt(
+      this.config.get('APOLLO_CSV_IMPORT_BATCH_SIZE'),
+      500,
+      50,
+      2_000,
+    );
   }
 
   async onModuleInit(): Promise<void> {
@@ -72,25 +101,39 @@ export class ApolloCsvLookupService implements OnModuleInit {
 
     await this.syncCsvFolder(false);
 
-    const cappedLimit = Math.max(1, Math.min(200, limit ?? this.defaultLookupLimit));
+    const cappedLimit = Math.max(
+      1,
+      Math.min(200, limit ?? this.defaultLookupLimit),
+    );
     const qb = this.apolloRepo.createQueryBuilder('apollo').take(cappedLimit);
 
     const asDomain = normalizeDomain(query);
     if (asDomain) {
-      qb.where('LOWER(apollo.domain) = :domain', { domain: asDomain }).orWhere('LOWER(apollo.website) LIKE :domainLike', {
-        domainLike: `%://${asDomain}/%`,
-      });
+      qb.where('LOWER(apollo.domain) = :domain', { domain: asDomain }).orWhere(
+        'LOWER(apollo.website) LIKE :domainLike',
+        {
+          domainLike: `%://${asDomain}/%`,
+        },
+      );
     } else {
-      qb.where('apollo.normalizedName ILIKE :phrase', { phrase: `%${normalizedQuery}%` });
+      qb.where('apollo.normalizedName ILIKE :phrase', {
+        phrase: `%${normalizedQuery}%`,
+      });
 
       const terms = normalizedQuery
         .split(' ')
         .filter((term) => term.length >= 3)
         .slice(0, 4);
       for (const [idx, term] of terms.entries()) {
-        qb.orWhere(`apollo.normalizedName ILIKE :nameTerm${idx}`, { [`nameTerm${idx}`]: `%${term}%` })
-          .orWhere(`apollo.industry ILIKE :industryTerm${idx}`, { [`industryTerm${idx}`]: `%${term}%` })
-          .orWhere(`apollo.location ILIKE :locationTerm${idx}`, { [`locationTerm${idx}`]: `%${term}%` });
+        qb.orWhere(`apollo.normalizedName ILIKE :nameTerm${idx}`, {
+          [`nameTerm${idx}`]: `%${term}%`,
+        })
+          .orWhere(`apollo.industry ILIKE :industryTerm${idx}`, {
+            [`industryTerm${idx}`]: `%${term}%`,
+          })
+          .orWhere(`apollo.location ILIKE :locationTerm${idx}`, {
+            [`locationTerm${idx}`]: `%${term}%`,
+          });
       }
     }
 
@@ -108,7 +151,9 @@ export class ApolloCsvLookupService implements OnModuleInit {
         companyName: row.companyName,
         domain: row.domain,
         website: this.resolveWebsite(row.website, row.domain),
-        employeeCount: Number.isFinite(row.employeeCount) ? Number(row.employeeCount) : undefined,
+        employeeCount: Number.isFinite(row.employeeCount)
+          ? Number(row.employeeCount)
+          : undefined,
         industry: row.industry ?? undefined,
         location: row.location ?? undefined,
         sourceFile: row.sourceFile,
@@ -119,7 +164,33 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return out;
   }
 
-  async syncCsvFolder(force: boolean): Promise<IngestSummary> {
+  async ingestUploadedFile(
+    file: ApolloCsvUpload | undefined,
+  ): Promise<ApolloCsvIngestSummary & { fileName: string }> {
+    if (!file) {
+      throw new BadRequestException('Upload a CSV file.');
+    }
+
+    const originalName = sanitizeCsvFileName(file.originalname);
+    if (!originalName.toLowerCase().endsWith('.csv')) {
+      throw new BadRequestException('Apollo upload must be a .csv file.');
+    }
+
+    if (!file.buffer?.length) {
+      throw new BadRequestException('Uploaded CSV is empty.');
+    }
+
+    await this.ensureFolders();
+    const fileName = await this.resolveInboxFileName(originalName);
+    await fs.writeFile(path.join(this.inboxDir, fileName), file.buffer, {
+      flag: 'wx',
+    });
+
+    const summary = await this.syncCsvFolder(true);
+    return { ...summary, fileName };
+  }
+
+  async syncCsvFolder(force: boolean): Promise<ApolloCsvIngestSummary> {
     if (!force && Date.now() - this.lastSyncAt < this.syncIntervalMs) {
       return {
         processedFiles: 0,
@@ -129,7 +200,10 @@ export class ApolloCsvLookupService implements OnModuleInit {
       };
     }
 
-    if (this.inFlightSync) return this.inFlightSync;
+    if (this.inFlightSync) {
+      if (!force) return this.inFlightSync;
+      await this.inFlightSync;
+    }
 
     this.inFlightSync = this.ingestPendingFiles()
       .then((summary) => {
@@ -143,7 +217,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return this.inFlightSync;
   }
 
-  private async ingestPendingFiles(): Promise<IngestSummary> {
+  private async ingestPendingFiles(): Promise<ApolloCsvIngestSummary> {
     await this.ensureFolders();
 
     const entries = await fs.readdir(this.inboxDir, { withFileTypes: true });
@@ -152,7 +226,7 @@ export class ApolloCsvLookupService implements OnModuleInit {
       .map((entry) => entry.name)
       .filter((name) => name.toLowerCase().endsWith('.csv'));
 
-    const summary: IngestSummary = {
+    const summary: ApolloCsvIngestSummary = {
       processedFiles: 0,
       importedRows: 0,
       skippedRows: 0,
@@ -169,9 +243,13 @@ export class ApolloCsvLookupService implements OnModuleInit {
         await this.moveFile(fullPath, this.processedDir, fileName);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Apollo CSV ingest failed for ${fileName}: ${message}`);
+        this.logger.warn(
+          `Apollo CSV ingest failed for ${fileName}: ${message}`,
+        );
         summary.failedFiles.push(fileName);
-        await this.moveFile(fullPath, this.failedDir, fileName).catch(() => undefined);
+        await this.moveFile(fullPath, this.failedDir, fileName).catch(
+          () => undefined,
+        );
       }
     }
 
@@ -225,7 +303,9 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return { importedRows, skippedRows };
   }
 
-  private async upsertBatch(batch: Array<Partial<ApolloCompany>>): Promise<number> {
+  private async upsertBatch(
+    batch: Array<Partial<ApolloCompany>>,
+  ): Promise<number> {
     if (!batch.length) return 0;
 
     await this.apolloRepo
@@ -234,7 +314,16 @@ export class ApolloCsvLookupService implements OnModuleInit {
       .into(ApolloCompany)
       .values(batch)
       .orUpdate(
-        ['companyName', 'normalizedName', 'domain', 'website', 'industry', 'location', 'employeeCount', 'raw'],
+        [
+          'companyName',
+          'normalizedName',
+          'domain',
+          'website',
+          'industry',
+          'location',
+          'employeeCount',
+          'raw',
+        ],
         ['sourceFile', 'rowNumber'],
       )
       .execute();
@@ -259,19 +348,47 @@ export class ApolloCsvLookupService implements OnModuleInit {
     ]);
     if (!companyName) return null;
 
-    const websiteValue = pickFirst(row, ['website', 'website_url', 'company_website', 'url', 'homepage']);
-    const domainValue = pickFirst(row, ['domain', 'company_domain', 'website_domain', 'apollo_domain']) ?? websiteValue;
+    const websiteValue = pickFirst(row, [
+      'website',
+      'website_url',
+      'company_website',
+      'url',
+      'homepage',
+    ]);
+    const domainValue =
+      pickFirst(row, [
+        'domain',
+        'company_domain',
+        'website_domain',
+        'apollo_domain',
+      ]) ?? websiteValue;
     const domain = normalizeDomain(domainValue);
     const website = this.resolveWebsite(websiteValue, domain);
 
-    const industry = pickFirst(row, ['industry', 'industries', 'primary_industry', 'category']) ?? null;
+    const industry =
+      pickFirst(row, [
+        'industry',
+        'industries',
+        'primary_industry',
+        'category',
+      ]) ?? null;
     const location =
-      pickFirst(row, ['location', 'headquarters', 'city_state_country', 'hq_location']) ??
+      pickFirst(row, [
+        'location',
+        'headquarters',
+        'city_state_country',
+        'hq_location',
+      ]) ??
       this.composeLocation(row) ??
       null;
 
     const employeeCount = parseEmployeeCount(
-      pickFirst(row, ['employee_count', 'employees', 'num_employees', 'employee_size']) ?? null,
+      pickFirst(row, [
+        'employee_count',
+        'employees',
+        'num_employees',
+        'employee_size',
+      ]) ?? null,
     );
 
     return {
@@ -288,7 +405,9 @@ export class ApolloCsvLookupService implements OnModuleInit {
     };
   }
 
-  private toNormalizedRecord(sourceRow: Record<string, unknown>): Record<string, string> {
+  private toNormalizedRecord(
+    sourceRow: Record<string, unknown>,
+  ): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(sourceRow)) {
       const normalizedKey = normalizeHeader(key);
@@ -308,7 +427,10 @@ export class ApolloCsvLookupService implements OnModuleInit {
     return parts.join(', ');
   }
 
-  private resolveWebsite(rawWebsite: string | null, domain: string | null): string | null {
+  private resolveWebsite(
+    rawWebsite: string | null,
+    domain: string | null,
+  ): string | null {
     const cleaned = (rawWebsite ?? '').trim();
     if (cleaned) {
       try {
@@ -335,12 +457,34 @@ export class ApolloCsvLookupService implements OnModuleInit {
     await fs.mkdir(this.failedDir, { recursive: true });
   }
 
-  private async moveFile(sourcePath: string, targetDir: string, originalName: string): Promise<void> {
+  private async moveFile(
+    sourcePath: string,
+    targetDir: string,
+    originalName: string,
+  ): Promise<void> {
     const ext = path.extname(originalName);
     const base = path.basename(originalName, ext);
     const stamp = new Date().toISOString().replace(/[.:]/g, '-');
     const targetPath = path.join(targetDir, `${base}-${stamp}${ext}`);
     await fs.rename(sourcePath, targetPath);
+  }
+
+  private async resolveInboxFileName(originalName: string): Promise<string> {
+    const ext = path.extname(originalName);
+    const base = path.basename(originalName, ext);
+    const stamp = new Date().toISOString().replace(/[.:]/g, '-');
+    let candidate = `${base}-${stamp}${ext}`;
+    let counter = 1;
+
+    while (true) {
+      try {
+        await fs.access(path.join(this.inboxDir, candidate));
+      } catch {
+        return candidate;
+      }
+      candidate = `${base}-${stamp}-${counter}${ext}`;
+      counter += 1;
+    }
   }
 }
 
@@ -363,7 +507,9 @@ function normalizeDomain(value: string | null | undefined): string | null {
 
   try {
     const withProtocol = raw.includes('://') ? raw : `https://${raw}`;
-    const host = new URL(withProtocol).hostname.toLowerCase().replace(/^www\./, '');
+    const host = new URL(withProtocol).hostname
+      .toLowerCase()
+      .replace(/^www\./, '');
     if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) return null;
     return host;
   } catch {
@@ -371,7 +517,10 @@ function normalizeDomain(value: string | null | undefined): string | null {
   }
 }
 
-function pickFirst(record: Record<string, string>, keys: string[]): string | null {
+function pickFirst(
+  record: Record<string, string>,
+  keys: string[],
+): string | null {
   for (const key of keys) {
     const value = record[key];
     if (!value) continue;
@@ -393,4 +542,15 @@ function parseEmployeeCount(value: string | null): number | null {
   if (!numbers.length) return null;
 
   return Math.max(...numbers);
+}
+
+function sanitizeCsvFileName(value: string): string {
+  const ext = path.extname(value).toLowerCase();
+  const base =
+    path
+      .basename(value, ext)
+      .replace(/[^a-z0-9._-]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 120) || 'apollo-upload';
+  return `${base}${ext || '.csv'}`;
 }

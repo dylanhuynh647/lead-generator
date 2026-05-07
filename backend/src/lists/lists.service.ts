@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { List } from '../entities/list.entity';
@@ -62,7 +66,11 @@ export class ListsService {
       description: row.list_description,
       createdAt: row.list_createdAt,
       updatedAt: row.list_updatedAt,
-      itemCount: parseInt(row.itemCount, 10) || 0,
+      itemCount:
+        parseInt(
+          String(row.itemCount ?? row.itemcount ?? row.items_count ?? 0),
+          10,
+        ) || 0,
     }));
   }
 
@@ -108,7 +116,10 @@ export class ListsService {
   }
 
   // List items operations
-  async addItemsToList(listId: string, dto: AddItemsToListDto): Promise<ListItem[]> {
+  async addItemsToList(
+    listId: string,
+    dto: AddItemsToListDto,
+  ): Promise<ListItem[]> {
     // Verify list exists
     const list = await this.listRepo.findOne({ where: { id: listId } });
     if (!list) {

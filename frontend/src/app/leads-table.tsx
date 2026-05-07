@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiPost } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import { apiGet, apiPost, apiUrl } from "@/lib/api";
 import AddToListModal from "@/components/add-to-list-modal";
 import ModernDropdown from "@/components/modern-dropdown";
-import { getList, type ListSummary } from "@/lib/lists-api";
+import { ModernInput, ModernTextarea } from "@/components/ui/form-controls";
+import { INPUT_LIMITS, isValidEmail, sanitizeEmailInput, sanitizeLongTextInput, sanitizeTextInput } from "@/lib/input-sanitizers";
+import { deleteList, getList, getLists, type ListSummary } from "@/lib/lists-api";
 import ProgressOverlay from "./progress-overlay";
 
 export type Lead = {
@@ -14,6 +17,7 @@ export type Lead = {
   domain: string | null;
   emails: string[];
   contactUrl: string | null;
+  sourceUrl: string | null;
   status: string;
   score: number | null;
   summary: string | null;
@@ -23,12 +27,12 @@ export type Lead = {
 
 type LeadStatusKind = "approved" | "pending" | "denied";
 
-const scoreBands = [40, 50, 60, 70, 80];
+const PRODUCT_FILTER_PREVIEW_LIMIT = 6;
 
-function matchesScore(score: number | null, selectedBands: number[]): boolean {
-  if (!selectedBands.length) return true;
+function matchesScore(score: number | null, minimumScore: number): boolean {
+  if (minimumScore <= 0) return true;
   if (score == null) return false;
-  return selectedBands.some((band) => score >= band);
+  return score >= minimumScore;
 }
 
 function formatScore(score: number | null): string {
@@ -93,13 +97,151 @@ function isApprovedStatus(status: string): boolean {
   return status.trim().toLowerCase() === "approved";
 }
 
+function canSendLead(lead: Lead): boolean {
+  return isApprovedStatus(lead.status) && lead.emails.length > 0;
+}
+
+function hostFromUrlLike(value: string | null | undefined): string | null {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+
+  const withProtocol = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const host = new URL(withProtocol).hostname.toLowerCase().replace(/^www\./, "");
+    return host || null;
+  } catch {
+    const host = raw
+      .replace(/^https?:\/\//i, "")
+      .split(/[/?#]/)[0]
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, "");
+    return host.includes(".") ? host : null;
+  }
+}
+
+function resolveLeadDomain(lead: Lead): string | null {
+  return (
+    hostFromUrlLike(lead.domain) ??
+    hostFromUrlLike(lead.contactUrl) ??
+    hostFromUrlLike(lead.sourceUrl)
+  );
+}
+
+function displayCompanyNameFromDomain(domain: string | null): string | null {
+  if (!domain) return null;
+  const labels = domain.replace(/^www\./i, "").split(".").filter(Boolean);
+  if (!labels.length) return null;
+  const genericSecondLevel = new Set(["co", "com", "net", "org"]);
+  const stem =
+    labels.length >= 3 && genericSecondLevel.has(labels[labels.length - 2])
+      ? labels[labels.length - 3]
+      : labels[labels.length - 2] ?? labels[0];
+  const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  return cleaned
+    .split(" ")
+    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+    .join(" ");
+}
+
+function companyIdentityTokens(value: string): string[] {
+  const stopWords = new Set([
+    "about",
+    "and",
+    "apparel",
+    "buy",
+    "canada",
+    "canadian",
+    "ca",
+    "clothing",
+    "co",
+    "com",
+    "company",
+    "contact",
+    "corp",
+    "corporation",
+    "for",
+    "home",
+    "inc",
+    "ltd",
+    "llc",
+    "official",
+    "online",
+    "products",
+    "shop",
+    "store",
+    "supplier",
+    "the",
+    "wholesale",
+    "www",
+  ]);
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 3 && !stopWords.has(token));
+}
+
+function companyNameMatchesUrlIdentity(name: string, urlName: string): boolean {
+  const nameTokens = companyIdentityTokens(name);
+  const urlTokens = companyIdentityTokens(urlName);
+  if (!nameTokens.length || !urlTokens.length) return true;
+  return urlTokens.some((urlToken) =>
+    nameTokens.some(
+      (nameToken) =>
+        nameToken === urlToken ||
+        nameToken.includes(urlToken) ||
+        urlToken.includes(nameToken),
+    ),
+  );
+}
+
+function looksLikePageTitleInsteadOfCompany(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.split(/\s+/).length >= 5) return true;
+  return /\b(best|top|near me|reviews?|guide|buyers? guide|buying guide|sale|deals?|shop|collection|collections|category|categories|products?|suppliers?|wholesalers?|distributors?|retailers?|companies|stores?|shirts?|apparel|clothing)\b/i.test(
+    normalized,
+  );
+}
+
+function displayLeadCompanyName(lead: Lead): string {
+  const domainCompanyName = displayCompanyNameFromDomain(resolveLeadDomain(lead));
+  if (
+    domainCompanyName &&
+    !companyNameMatchesUrlIdentity(lead.companyName, domainCompanyName) &&
+    looksLikePageTitleInsteadOfCompany(lead.companyName)
+  ) {
+    return domainCompanyName;
+  }
+  return lead.companyName;
+}
+
+function displayLeadLocation(lead: Lead): string {
+  const location = String(lead.location ?? "").trim();
+  if (location) return location;
+
+  const domain = resolveLeadDomain(lead);
+  if (domain?.endsWith(".ca")) return "Canada";
+
+  return "Unknown";
+}
+
 function resolveCompanyLink(lead: Lead): string | null {
   const contact = String(lead.contactUrl ?? "").trim();
   if (contact) {
     return /^https?:\/\//i.test(contact) ? contact : `https://${contact}`;
   }
 
-  const domain = String(lead.domain ?? "").trim().toLowerCase();
+  const source = String(lead.sourceUrl ?? "").trim();
+  if (source) {
+    return /^https?:\/\//i.test(source) ? source : `https://${source}`;
+  }
+
+  const domain = resolveLeadDomain(lead);
   if (!domain) return null;
   return `https://${domain}`;
 }
@@ -121,10 +263,6 @@ function looksLikeCompanyLabel(value: string): boolean {
   return true;
 }
 
-function hasContactSignals(lead: Lead): boolean {
-  return lead.emails.length > 0 || String(lead.contactUrl ?? "").trim().length > 0;
-}
-
 type EmailDraft = {
   leadId: string;
   subject: string;
@@ -140,8 +278,16 @@ type WorkingDraft = EmailDraft & {
   dirty: boolean;
 };
 
+type ApolloCsvUploadResponse = {
+  fileName: string;
+  processedFiles: number;
+  importedRows: number;
+  skippedRows: number;
+  failedFiles: string[];
+};
+
 function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase();
+  return sanitizeEmailInput(value);
 }
 
 function uniqueEmails(values: string[]): string[] {
@@ -154,6 +300,39 @@ function uniqueEmails(values: string[]): string[] {
     out.push(normalized);
   }
   return out;
+}
+
+function extractApiErrorMessage(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown; error?: unknown };
+    const message = parsed.message;
+    if (Array.isArray(message)) return message.filter(Boolean).join(" ");
+    if (typeof message === "string") return message;
+    if (typeof parsed.error === "string") return parsed.error;
+  } catch {
+    // Fall through to the raw message for non-JSON errors.
+  }
+
+  return trimmed;
+}
+
+function formatEmailDraftError(error: unknown, lead: Lead | null): string {
+  const raw = error instanceof Error ? error.message : "";
+  const message = extractApiErrorMessage(raw).toLowerCase();
+  const hasNoEmails = !lead || lead.emails.length === 0 || message.includes("no email");
+
+  if (hasNoEmails) {
+    return "No email addresses were captured for this company yet. Add a recipient manually, or revisit the source/contact page before drafting.";
+  }
+
+  if (message.includes("not found")) {
+    return "This lead could not be found while preparing the email draft. Refresh the lead table and try again.";
+  }
+
+  return "We could not generate an email draft right now. Please try again in a moment.";
 }
 
 function EnvelopeIcon() {
@@ -174,8 +353,19 @@ function LinkIcon() {
 
 function TrashIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
-      <path d="M7.75 2.75A1.75 1.75 0 0 1 9.5 1h1a1.75 1.75 0 0 1 1.75 1.75V3H16a.75.75 0 0 1 0 1.5h-.58l-.74 11.02A2.5 2.5 0 0 1 12.18 18H7.82a2.5 2.5 0 0 1-2.5-2.48L4.58 4.5H4a.75.75 0 1 1 0-1.5h3.75v-.25Zm1.5.25h1.5v-.25a.25.25 0 0 0-.25-.25h-1a.25.25 0 0 0-.25.25V3Zm-2.42 1.5.72 10.92c.02.53.46.95.99.95h4.36c.53 0 .97-.42.99-.95l.72-10.92H6.83ZM8.75 7a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5A.75.75 0 0 1 8.75 7Zm2.5 0a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75Z" />
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      className="h-4 w-4 fill-none stroke-current"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4.5 5.25h11" />
+      <path d="M8.25 5.25V3.9c0-.5.4-.9.9-.9h1.7c.5 0 .9.4.9.9v1.35" />
+      <path d="m6.15 7.75.55 7.15c.07.9.82 1.6 1.73 1.6h3.14c.91 0 1.66-.7 1.73-1.6l.55-7.15" />
+      <path d="M8.8 9.25v4.5" />
+      <path d="M11.2 9.25v4.5" />
     </svg>
   );
 }
@@ -220,23 +410,99 @@ function FilterIcon() {
   );
 }
 
+function ListPlusIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M4.75 3A2.75 2.75 0 0 0 2 5.75v8.5A2.75 2.75 0 0 0 4.75 17h5.5a.75.75 0 0 0 0-1.5h-5.5c-.69 0-1.25-.56-1.25-1.25v-8.5c0-.69.56-1.25 1.25-1.25h10.5c.69 0 1.25.56 1.25 1.25v4.5a.75.75 0 0 0 1.5 0v-4.5A2.75 2.75 0 0 0 15.25 3H4.75Zm1.5 4a.75.75 0 0 0 0 1.5h7.5a.75.75 0 0 0 0-1.5h-7.5Zm0 3.25a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Zm8.5 2a.75.75 0 0 1 .75.75v1.25h1.25a.75.75 0 0 1 0 1.5H15.5V17a.75.75 0 0 1-1.5 0v-1.25h-1.25a.75.75 0 0 1 0-1.5H14V13a.75.75 0 0 1 .75-.75Z" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M10 3.25a.75.75 0 0 1 .75.75v5.25H16a.75.75 0 0 1 0 1.5h-5.25V16a.75.75 0 0 1-1.5 0v-5.25H4a.75.75 0 0 1 0-1.5h5.25V4a.75.75 0 0 1 .75-.75Z" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z" />
+    </svg>
+  );
+}
+
+function SaveIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M4.75 3A1.75 1.75 0 0 0 3 4.75v10.5C3 16.22 3.78 17 4.75 17h10.5c.97 0 1.75-.78 1.75-1.75V6.87c0-.47-.18-.91-.51-1.24l-2.12-2.12A1.75 1.75 0 0 0 13.13 3H4.75Zm0 1.5h1.5v3.25c0 .41.34.75.75.75h5.5c.41 0 .75-.34.75-.75V4.5h.88c.07 0 .13.03.18.07l2.12 2.12c.04.05.07.11.07.18v8.38c0 .14-.11.25-.25.25h-1.5v-3.25A1.75 1.75 0 0 0 13 10.5H7a1.75 1.75 0 0 0-1.75 1.75v3.25h-.5a.25.25 0 0 1-.25-.25V4.75c0-.14.11-.25.25-.25Zm3 0h4v2.5h-4V4.5Zm-1 11v-3.25c0-.14.11-.25.25-.25h6c.14 0 .25.11.25.25v3.25h-6.5Z" />
+    </svg>
+  );
+}
+
+function RefreshIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M15.56 6.06A6.5 6.5 0 0 0 4.04 8.7a.75.75 0 0 1-1.46-.34 8 8 0 0 1 13.73-3.41V3.75a.75.75 0 0 1 1.5 0v3.5A.75.75 0 0 1 17.06 8h-3.5a.75.75 0 0 1 0-1.5h1.67l.33-.44ZM4.44 13.94A6.5 6.5 0 0 0 15.96 11.3a.75.75 0 1 1 1.46.34 8 8 0 0 1-13.73 3.41v1.2a.75.75 0 0 1-1.5 0v-3.5c0-.41.34-.75.75-.75h3.5a.75.75 0 0 1 0 1.5H4.77l-.33.44Z" />
+    </svg>
+  );
+}
+
+function UploadIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M10 2.25a.75.75 0 0 1 .53.22l3.25 3.25a.75.75 0 0 1-1.06 1.06l-1.97-1.97v7.44a.75.75 0 0 1-1.5 0V4.81L7.28 6.78a.75.75 0 0 1-1.06-1.06l3.25-3.25a.75.75 0 0 1 .53-.22ZM4.75 10a.75.75 0 0 1 .75.75v3.5c0 .69.56 1.25 1.25 1.25h6.5c.69 0 1.25-.56 1.25-1.25v-3.5a.75.75 0 0 1 1.5 0v3.5A2.75 2.75 0 0 1 13.25 17h-6.5A2.75 2.75 0 0 1 4 14.25v-3.5a.75.75 0 0 1 .75-.75Z" />
+    </svg>
+  );
+}
+
+function RefreshIconSmall() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+      <path d="M15.56 6.06A6.5 6.5 0 0 0 4.04 8.7a.75.75 0 0 1-1.46-.34 8 8 0 0 1 13.73-3.41V3.75a.75.75 0 0 1 1.5 0v3.5A.75.75 0 0 1 17.06 8h-3.5a.75.75 0 0 1 0-1.5h1.67l.33-.44ZM4.44 13.94A6.5 6.5 0 0 0 15.96 11.3a.75.75 0 1 1 1.46.34 8 8 0 0 1-13.73 3.41v1.2a.75.75 0 0 1-1.5 0v-3.5c0-.41.34-.75.75-.75h3.5a.75.75 0 0 1 0 1.5H4.77l-.33.44Z" />
+    </svg>
+  );
+}
+
+function WarningIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-5 w-5 fill-current">
+      <path d="M8.62 3.2a1.6 1.6 0 0 1 2.76 0l6.36 10.9A1.6 1.6 0 0 1 16.36 16.5H3.64a1.6 1.6 0 0 1-1.38-2.4L8.62 3.2ZM10 6.25a.75.75 0 0 0-.75.75v3.25a.75.75 0 0 0 1.5 0V7A.75.75 0 0 0 10 6.25Zm0 7.25a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" />
+    </svg>
+  );
+}
+
 type LeadsTableProps = {
   leads: Lead[];
   lists: ListSummary[];
 };
 
 export default function LeadsTable({ leads, lists }: LeadsTableProps) {
+  const router = useRouter();
   const [allLeads, setAllLeads] = useState<Lead[]>(leads);
   const [tableLeads, setTableLeads] = useState<Lead[]>(leads);
+  const [listSummaries, setListSummaries] = useState<ListSummary[]>(lists);
   const [selectedListId, setSelectedListId] = useState("");
   const [listLeadsById, setListLeadsById] = useState<Record<string, Lead[]>>({});
   const [listLoadingId, setListLoadingId] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [showAddToListModal, setShowAddToListModal] = useState(false);
+  const [showApolloUploadModal, setShowApolloUploadModal] = useState(false);
+  const [apolloCsvFile, setApolloCsvFile] = useState<File | null>(null);
+  const [apolloUploadLoading, setApolloUploadLoading] = useState(false);
+  const [apolloUploadError, setApolloUploadError] = useState<string | null>(null);
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
-  const [selectedBands, setSelectedBands] = useState<number[]>([]);
+  const [productFiltersExpanded, setProductFiltersExpanded] = useState(false);
+  const [minimumScore, setMinimumScore] = useState(0);
   const [companyQuery, setCompanyQuery] = useState("");
+  const [refreshingInventory, setRefreshingInventory] = useState(false);
+  const [clearingInventory, setClearingInventory] = useState(false);
+  const [showClearInventoryConfirm, setShowClearInventoryConfirm] = useState(false);
+  const [showDeleteListConfirm, setShowDeleteListConfirm] = useState(false);
+  const [deletingListId, setDeletingListId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [bulkActionInFlight, setBulkActionInFlight] = useState<
@@ -252,9 +518,33 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const [emailProgressStage, setEmailProgressStage] = useState<"idle" | "generating" | "regenerating">("idle");
   const [workingDraftsByLeadId, setWorkingDraftsByLeadId] = useState<Record<string, WorkingDraft>>({});
   const [recipientInput, setRecipientInput] = useState("");
+  const [recipientError, setRecipientError] = useState<string | null>(null);
   const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null);
+  const apolloFileInputRef = useRef<HTMLInputElement | null>(null);
   const pageSize = 8;
   const selectedListIdRef = useRef(selectedListId);
+
+  const refreshLeadsFromDatabase = useCallback(async () => {
+    try {
+      const [fresh, freshLists] = await Promise.all([apiGet<Lead[]>("/leads"), getLists()]);
+      setAllLeads(fresh);
+      setListSummaries(freshLists);
+      if (!selectedListIdRef.current) {
+        setTableLeads(fresh);
+      } else {
+        const activeListId = selectedListIdRef.current;
+        const data = await getList(activeListId);
+        const normalizedLeads = data.items.map((item) => item.lead as Lead);
+        setListLeadsById((current) => ({
+          ...current,
+          [activeListId]: normalizedLeads,
+        }));
+        setTableLeads(normalizedLeads);
+      }
+    } catch {
+      // Keep current table state if refresh fails.
+    }
+  }, []);
 
   useEffect(() => {
     selectedListIdRef.current = selectedListId;
@@ -263,30 +553,45 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const listOptions = useMemo(() => {
     return [
       { value: "", label: `All leads (${allLeads.length})` },
-      ...lists.map((list) => ({
+      ...listSummaries.map((list) => ({
         value: list.id,
         label: `${list.name} (${list.itemCount} leads)`,
       })),
     ];
-  }, [allLeads.length, lists]);
+  }, [allLeads.length, listSummaries]);
 
   const productOptions = useMemo(() => {
     return Array.from(new Set(tableLeads.map((lead) => lead.productName ?? "Unassigned"))).sort((a, b) =>
       a.localeCompare(b),
     );
   }, [tableLeads]);
+  const visibleProductOptions = useMemo(() => {
+    if (productFiltersExpanded || productOptions.length <= PRODUCT_FILTER_PREVIEW_LIMIT) {
+      return productOptions;
+    }
+    const selected = productOptions.filter((product) => selectedProducts.includes(product));
+    const preview = productOptions
+      .filter((product) => !selectedProducts.includes(product))
+      .slice(0, Math.max(0, PRODUCT_FILTER_PREVIEW_LIMIT - selected.length));
+    return Array.from(new Set([...selected, ...preview]));
+  }, [productFiltersExpanded, productOptions, selectedProducts]);
+  const hiddenProductCount = Math.max(0, productOptions.length - visibleProductOptions.length);
+  const selectedList = useMemo(
+    () => listSummaries.find((list) => list.id === selectedListId) ?? null,
+    [listSummaries, selectedListId],
+  );
 
   const filteredLeads = useMemo(() => {
     const normalizedQuery = companyQuery.trim().toLowerCase();
 
     return tableLeads.filter((lead) => {
-      const qualityMatch = looksLikeCompanyLabel(lead.companyName) && hasContactSignals(lead);
+      const qualityMatch = looksLikeCompanyLabel(lead.companyName);
       const productLabel = lead.productName ?? "Unassigned";
       const productMatch = !selectedProducts.length || selectedProducts.includes(productLabel);
       const companyMatch = !normalizedQuery || lead.companyName.toLowerCase().includes(normalizedQuery);
-      return qualityMatch && companyMatch && productMatch && matchesScore(lead.score, selectedBands);
+      return qualityMatch && companyMatch && productMatch && matchesScore(lead.score, minimumScore);
     });
-  }, [companyQuery, tableLeads, selectedBands, selectedProducts]);
+  }, [companyQuery, minimumScore, tableLeads, selectedProducts]);
 
   const selectedLeadSet = useMemo(() => new Set(selectedLeadIds), [selectedLeadIds]);
   const selectedLeads = useMemo(
@@ -297,7 +602,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   const allFilteredSelected =
     filteredLeadIds.length > 0 && filteredLeadIds.every((leadId) => selectedLeadSet.has(leadId));
   const canBulkSend =
-    selectedLeads.length === 1 && selectedLeads.every((lead) => isApprovedStatus(lead.status));
+    selectedLeads.length === 1 && selectedLeads.every((lead) => canSendLead(lead));
   const sendEligibilityMessage =
     selectedLeads.length === 0
       ? null
@@ -305,6 +610,8 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
         ? "Only one email can be sent at a time, and the selected email must be approved before sending."
         : !isApprovedStatus(selectedLeads[0]?.status ?? "")
           ? "Selected email must be approved before sending."
+          : selectedLeads[0]?.emails.length === 0
+            ? "Selected lead has no sendable email recipients."
           : null;
 
   const totalPages = Math.max(1, Math.ceil(filteredLeads.length / pageSize));
@@ -320,10 +627,20 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     if (!draftLead) return null;
     return workingDraftsByLeadId[draftLead.id] ?? null;
   }, [draftLead, workingDraftsByLeadId]);
+  const draftLeadHasCapturedEmails = (draftLead?.emails.length ?? 0) > 0;
+  const activeRecipientCount = activeWorkingDraft?.recipients.length ?? 0;
+  const showNoEmailDraftNotice =
+    !!draftLead && !draftLeadHasCapturedEmails && activeRecipientCount === 0 && !draftEmail && !draftsLoading;
 
   const ensureDraftBatchLoaded = useCallback(async () => {
     if (!draftLead) return;
     if (draftsByLeadId[draftLead.id]) return;
+    if (draftLead.emails.length === 0) {
+      setDraftsError(null);
+      setDraftsLoading(false);
+      setEmailProgressStage("idle");
+      return;
+    }
 
     setDraftsLoading(true);
     setEmailProgressStage("generating");
@@ -341,8 +658,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
         return map;
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to generate email drafts.";
-      setDraftsError(message);
+      setDraftsError(formatEmailDraftError(err, draftLead));
     } finally {
       setDraftsLoading(false);
       setEmailProgressStage("idle");
@@ -357,6 +673,10 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   }, [leads]);
 
   useEffect(() => {
+    setListSummaries(lists);
+  }, [lists]);
+
+  useEffect(() => {
     if (selectedListId) return;
     setTableLeads(allLeads);
   }, [allLeads, selectedListId]);
@@ -367,7 +687,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [companyQuery, selectedBands, selectedProducts]);
+  }, [companyQuery, minimumScore, selectedProducts]);
 
   useEffect(() => {
     setCurrentPage((page) => Math.min(page, totalPages));
@@ -379,12 +699,19 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   }, [draftLead, ensureDraftBatchLoaded]);
 
   useEffect(() => {
+    const onRefresh = () => {
+      void refreshLeadsFromDatabase();
+    };
+    window.addEventListener("leads:refresh", onRefresh);
+    return () => {
+      window.removeEventListener("leads:refresh", onRefresh);
+    };
+  }, [refreshLeadsFromDatabase]);
+
+  useEffect(() => {
     if (!draftLead) return;
 
     const leadId = draftLead.id;
-    const current = workingDraftsByLeadId[leadId];
-    if (current?.dirty) return;
-
     const source = draftsByLeadId[leadId] ?? {
       leadId,
       subject: "",
@@ -392,17 +719,34 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
       recipients: uniqueEmails(draftLead.emails),
     };
 
-    setWorkingDraftsByLeadId((prev) => ({
-      ...prev,
-      [leadId]: {
-        leadId: source.leadId,
-        subject: source.subject,
-        body: source.body,
-        recipients: uniqueEmails(source.recipients),
-        dirty: false,
-      },
-    }));
-  }, [draftLead, draftsByLeadId, workingDraftsByLeadId]);
+    setWorkingDraftsByLeadId((prev) => {
+      const current = prev[leadId];
+      if (current?.dirty) return prev;
+
+      const nextRecipients = uniqueEmails(source.recipients);
+      const isUnchanged =
+        !!current &&
+        current.leadId === source.leadId &&
+        current.subject === source.subject &&
+        current.body === source.body &&
+        current.dirty === false &&
+        current.recipients.length === nextRecipients.length &&
+        current.recipients.every((value, index) => value === nextRecipients[index]);
+
+      if (isUnchanged) return prev;
+
+      return {
+        ...prev,
+        [leadId]: {
+          leadId: source.leadId,
+          subject: source.subject,
+          body: source.body,
+          recipients: nextRecipients,
+          dirty: false,
+        },
+      };
+    });
+  }, [draftLead, draftsByLeadId]);
 
   async function handleListChange(nextListId: string) {
     if (nextListId === selectedListId) return;
@@ -471,6 +815,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   function closeDraftModal() {
     setDraftLead(null);
     setRecipientInput("");
+    setRecipientError(null);
     setDraftSavedNotice(null);
   }
 
@@ -495,7 +840,14 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
 
   function addRecipient() {
     const normalized = normalizeEmail(recipientInput);
-    if (!normalized) return;
+    if (!normalized) {
+      setRecipientError("Enter an email address.");
+      return;
+    }
+    if (!isValidEmail(normalized)) {
+      setRecipientError("Enter a valid email address.");
+      return;
+    }
 
     updateWorkingDraft((current) => {
       if (current.recipients.includes(normalized)) {
@@ -508,6 +860,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
       };
     });
     setRecipientInput("");
+    setRecipientError(null);
     setDraftSavedNotice(null);
   }
 
@@ -549,8 +902,61 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     setDraftSavedNotice("Draft edits saved.");
   }
 
+  async function handleAddToListSuccess(result: {
+    listId: string;
+    createdList?: ListSummary;
+    addedCount: number;
+  }) {
+    setBulkActionError(null);
+    const attemptedCount = selectedLeadIds.length;
+    const addedLabel =
+      result.addedCount === 0
+        ? "Those selected leads were already in the list."
+        : `Added ${result.addedCount} selected lead${result.addedCount === 1 ? "" : "s"} to a list.`;
+    setBulkActionNotice(addedLabel);
+
+    setListSummaries((current) => {
+      const exists = current.some((list) => list.id === result.listId);
+      const seeded = result.createdList && !exists ? [result.createdList, ...current] : current;
+      return seeded.map((list) =>
+        list.id === result.listId
+          ? {
+              ...list,
+              itemCount: Math.max(list.itemCount + result.addedCount, list.itemCount),
+            }
+          : list,
+      );
+    });
+
+    setListLeadsById((current) => {
+      const existing = current[result.listId];
+      if (!existing) return current;
+      const existingIds = new Set(existing.map((lead) => lead.id));
+      const additions = selectedLeads.filter((lead) => !existingIds.has(lead.id));
+      if (!additions.length) return current;
+      return {
+        ...current,
+        [result.listId]: [...additions, ...existing],
+      };
+    });
+
+    if (result.addedCount !== attemptedCount) {
+      try {
+        const freshLists = await getLists();
+        setListSummaries(freshLists);
+      } catch {
+        // The optimistic count is good enough if the refresh fails.
+      }
+    }
+  }
+
   async function regenerateEmailDraft() {
     if (!draftLead) return;
+    if (draftLead.emails.length === 0) {
+      setDraftsError(formatEmailDraftError(new Error("no emails"), draftLead));
+      setDraftSavedNotice(null);
+      return;
+    }
 
     setRegeneratingDraft(true);
     setEmailProgressStage("regenerating");
@@ -583,8 +989,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
 
       setDraftSavedNotice("Fresh draft generated.");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to regenerate email draft.";
-      setDraftsError(message);
+      setDraftsError(formatEmailDraftError(err, draftLead));
     } finally {
       setRegeneratingDraft(false);
       setEmailProgressStage("idle");
@@ -595,16 +1000,84 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     setValues(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
   }
 
-  function toggleBand(value: number) {
-    setSelectedBands((current) =>
-      current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
-    );
-  }
-
   function clearFilters() {
     setSelectedProducts([]);
-    setSelectedBands([]);
+    setProductFiltersExpanded(false);
+    setMinimumScore(0);
     setCompanyQuery("");
+    setSelectedListId("");
+    selectedListIdRef.current = "";
+    setTableLeads(allLeads);
+    setListError(null);
+  }
+
+  async function refreshInventoryView() {
+    setRefreshingInventory(true);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+    try {
+      await refreshLeadsFromDatabase();
+      router.refresh();
+      setBulkActionNotice("Lead inventory refreshed.");
+    } catch (err) {
+      setBulkActionError(err instanceof Error ? err.message : "Failed to refresh lead inventory.");
+    } finally {
+      setRefreshingInventory(false);
+    }
+  }
+
+  async function clearInventory() {
+    setClearingInventory(true);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+    try {
+      await apiPost<{ cleared: boolean }>("/admin/clear-database", {});
+      setAllLeads([]);
+      setTableLeads([]);
+      setListLeadsById({});
+      setListSummaries([]);
+      setSelectedLeadIds([]);
+      setSelectedListId("");
+      selectedListIdRef.current = "";
+      setDraftLead(null);
+      setDraftsByLeadId({});
+      setWorkingDraftsByLeadId({});
+      setShowClearInventoryConfirm(false);
+      router.refresh();
+      setBulkActionNotice("Lead inventory cleared.");
+    } catch (err) {
+      setBulkActionError(err instanceof Error ? err.message : "Failed to clear lead inventory.");
+    } finally {
+      setClearingInventory(false);
+    }
+  }
+
+  async function deleteSelectedList() {
+    if (!selectedList) return;
+
+    setDeletingListId(selectedList.id);
+    setListError(null);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+    try {
+      await deleteList(selectedList.id);
+      setListSummaries((current) => current.filter((list) => list.id !== selectedList.id));
+      setListLeadsById((current) => {
+        const next = { ...current };
+        delete next[selectedList.id];
+        return next;
+      });
+      setSelectedListId("");
+      selectedListIdRef.current = "";
+      setTableLeads(allLeads);
+      setSelectedLeadIds([]);
+      setShowDeleteListConfirm(false);
+      setBulkActionNotice(`Deleted list "${selectedList.name}".`);
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "Failed to delete list.");
+    } finally {
+      setDeletingListId(null);
+    }
   }
 
   function toggleLeadSelection(leadId: string) {
@@ -671,6 +1144,12 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
           closeDraftModal();
         }
         setBulkActionNotice(`Deleted ${selectedLeadIds.length} selected leads.`);
+        try {
+          const freshLists = await getLists();
+          setListSummaries(freshLists);
+        } catch {
+          // Keep optimistic lead removal if list count refresh fails.
+        }
       } else if (action === "approve") {
         setBulkActionNotice(`Approved ${selectedLeadIds.length} selected leads.`);
       } else {
@@ -703,6 +1182,46 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
     }
   }
 
+  async function uploadApolloCsv() {
+    if (!apolloCsvFile || apolloUploadLoading) return;
+
+    setApolloUploadLoading(true);
+    setApolloUploadError(null);
+    setBulkActionError(null);
+    setBulkActionNotice(null);
+
+    const formData = new FormData();
+    formData.append("file", apolloCsvFile);
+
+    try {
+      const response = await fetch(apiUrl("/leads/apollo-csv"), {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || `Upload failed with ${response.status}`);
+      }
+
+      const result = (await response.json()) as ApolloCsvUploadResponse;
+      setBulkActionNotice(
+        `Imported ${result.importedRows} Apollo row${result.importedRows === 1 ? "" : "s"} from ${apolloCsvFile.name}.`,
+      );
+      setShowApolloUploadModal(false);
+      setApolloCsvFile(null);
+      if (apolloFileInputRef.current) {
+        apolloFileInputRef.current.value = "";
+      }
+      await refreshLeadsFromDatabase();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Apollo CSV upload failed.";
+      setApolloUploadError(message);
+    } finally {
+      setApolloUploadLoading(false);
+    }
+  }
+
   function triggerBulkSendNoop() {
     if (!canBulkSend) {
       setBulkActionNotice(null);
@@ -717,9 +1236,13 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
   }
 
   function triggerSingleSendNoop(lead: Lead) {
-    if (!isApprovedStatus(lead.status)) {
+    if (!canSendLead(lead)) {
       setBulkActionNotice(null);
-      setBulkActionError("Only approved leads can be sent.");
+      setBulkActionError(
+        lead.emails.length === 0
+          ? "This lead has no sendable email recipients."
+          : "Only approved leads can be sent.",
+      );
       return;
     }
     setBulkActionError(null);
@@ -728,13 +1251,19 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
 
   const showingStart = filteredLeads.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const showingEnd = Math.min(safePage * pageSize, filteredLeads.length);
+  const emptyLeadsMessage =
+    tableLeads.length === 0
+      ? selectedList
+        ? `No leads are saved in ${selectedList.name} yet.`
+        : "No leads have been saved yet. Run scraping, then refresh this table."
+      : "No leads match the selected filters.";
   const emailProgress = emailProgressStage === "regenerating" ? 82 : 56;
   const emailStatusLabel =
     emailProgressStage === "regenerating"
       ? "Regenerating email draft"
       : "Generating email draft";
   const activeFilterCount =
-    selectedProducts.length + selectedBands.length + (companyQuery.trim() ? 1 : 0) + (selectedListId ? 1 : 0);
+    selectedProducts.length + (minimumScore > 0 ? 1 : 0) + (companyQuery.trim() ? 1 : 0) + (selectedListId ? 1 : 0);
 
   return (
     <section className="overflow-hidden rounded-3xl border border-white/10 bg-[rgba(8,18,41,0.88)] shadow-[0_24px_90px_rgba(3,8,20,0.32)]">
@@ -750,34 +1279,72 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-white/65">
-            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">
+          <div className="flex flex-col gap-2 sm:items-end">
+            <span className="self-start rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/65 sm:self-end">
               {filteredLeads.length} of {tableLeads.length} leads
             </span>
-            <button
-              type="button"
-              onClick={() => setFiltersExpanded((current) => !current)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-white/80 transition hover:bg-white/10"
-              aria-expanded={filtersExpanded}
-              aria-label="Toggle filters"
-            >
-              <FilterIcon />
-              Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-            </button>
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.1)] px-3 py-1 text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.18)]"
-            >
-              Clear filters
-            </button>
+            <div className="flex flex-wrap items-center justify-start gap-2 text-xs text-white/65 sm:justify-end">
+              <div className="inline-flex rounded-full border border-white/10 bg-white/[0.04] p-1">
+                <button
+                  type="button"
+                  onClick={() => setFiltersExpanded((current) => !current)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-white/80 transition hover:bg-white/10"
+                  aria-expanded={filtersExpanded}
+                  aria-label="Toggle filters"
+                >
+                  <FilterIcon />
+                  Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  disabled={activeFilterCount === 0}
+                  className="rounded-full px-3 py-1 text-white/55 transition hover:bg-white/10 hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  Reset
+                </button>
+              </div>
+
+              <div className="inline-flex rounded-full border border-white/10 bg-white/[0.04] p-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshInventoryView()}
+                  disabled={refreshingInventory || clearingInventory}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-white/80 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  <RefreshIconSmall />
+                  {refreshingInventory ? "Refreshing..." : "Refresh"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApolloUploadError(null);
+                    setShowApolloUploadModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-cyan-100 transition hover:bg-cyan-300/12"
+                >
+                  <UploadIcon />
+                  Upload CSV
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowClearInventoryConfirm(true)}
+                disabled={refreshingInventory || clearingInventory || allLeads.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/35 bg-rose-300/10 px-3 py-1.5 text-rose-100 transition hover:bg-rose-300/20 disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                <TrashIcon />
+                {clearingInventory ? "Clearing..." : "Clear inventory"}
+              </button>
+            </div>
           </div>
         </div>
 
         {filtersExpanded ? (
           <>
-            <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-end">
-              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+            <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-stretch">
+              <label className="block rounded-2xl border border-white/10 bg-white/[0.045] px-4 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
                 <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
                   Inventory view
                 </span>
@@ -794,36 +1361,68 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
               </label>
 
               <div className="rounded-2xl border border-white/10 bg-[rgba(3,8,22,0.58)] px-4 py-3 text-xs text-white/65">
-                <p className="uppercase tracking-[0.22em] text-white/45">View status</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="uppercase tracking-[0.22em] text-white/45">Current view</p>
+                    <p className="mt-2 font-medium text-white/85">
+                      {selectedList ? `${selectedList.name} (${selectedList.itemCount} leads)` : `All leads (${allLeads.length})`}
+                    </p>
+                  </div>
+                  {selectedList ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowDeleteListConfirm(true)}
+                      disabled={deletingListId === selectedList.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/30 bg-rose-300/10 px-2.5 py-1 text-rose-100 transition hover:bg-rose-300/18 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <TrashIcon />
+                      {deletingListId === selectedList.id ? "Deleting..." : "Delete"}
+                    </button>
+                  ) : null}
+                </div>
                 <p className="mt-2 text-white/75">
                   {listLoadingId
                     ? "Loading selected list..."
                     : listError
                       ? listError
-                      : "Switch between the full inventory and any saved list."}
+                      : selectedList
+                        ? "This saved list can be reviewed, filtered, or deleted without removing inventory leads."
+                        : "Switch between the full inventory and any saved list."}
                 </p>
               </div>
             </div>
 
-            <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
-              <label className="block rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+            <div className="mt-5 grid gap-4 xl:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.4fr)_minmax(260px,0.8fr)]">
+              <label className="block rounded-2xl border border-white/10 bg-white/[0.045] px-4 py-3">
                 <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-                  Search by company name
+                  Company search
                 </span>
-                <input
+                <ModernInput
                   value={companyQuery}
-                  onChange={(event) => setCompanyQuery(event.target.value)}
+                  onChange={(event) => setCompanyQuery(sanitizeTextInput(event.target.value, INPUT_LIMITS.shortText))}
+                  maxLength={INPUT_LIMITS.shortText}
                   placeholder="Type a company name"
-                  className="mt-2 w-full bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none"
+                  className="border-white/10 bg-[rgba(3,8,22,0.62)]"
                 />
               </label>
 
-              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-                  Product
-                </p>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.045] px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                    Product
+                  </p>
+                  {selectedProducts.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProducts([])}
+                      className="text-xs text-white/48 transition hover:text-white/75"
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {productOptions.map((product) => {
+                  {visibleProductOptions.map((product) => {
                     const active = selectedProducts.includes(product);
                     return (
                       <button
@@ -841,32 +1440,52 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                       </button>
                     );
                   })}
+                  {hiddenProductCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setProductFiltersExpanded(true)}
+                      className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/72 transition hover:border-white/20 hover:bg-white/9"
+                      aria-label={`Show ${hiddenProductCount} more product filters`}
+                    >
+                      ... +{hiddenProductCount}
+                    </button>
+                  ) : productFiltersExpanded && productOptions.length > PRODUCT_FILTER_PREVIEW_LIMIT ? (
+                    <button
+                      type="button"
+                      onClick={() => setProductFiltersExpanded(false)}
+                      className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/72 transition hover:border-white/20 hover:bg-white/9"
+                    >
+                      Show fewer
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-                <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
-                  AI score
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {scoreBands.map((band) => {
-                    const active = selectedBands.includes(band);
-                    return (
-                      <button
-                        key={band}
-                        type="button"
-                        onClick={() => toggleBand(band)}
-                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                          active
-                            ? "border-[rgba(245,184,0,0.4)] bg-[rgba(245,184,0,0.14)] text-[var(--accent)]"
-                            : "border-white/10 bg-transparent text-white/72 hover:border-white/20 hover:bg-white/5"
-                        }`}
-                        aria-pressed={active}
-                      >
-                        {band}+
-                      </button>
-                    );
-                  })}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.045] px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                    Minimum AI score
+                  </p>
+                  <span className="rounded-full border border-[rgba(245,184,0,0.3)] bg-[rgba(245,184,0,0.1)] px-2.5 py-1 text-xs font-medium text-[var(--accent)]">
+                    {minimumScore}+
+                  </span>
+                </div>
+                <div className="mt-4">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={minimumScore}
+                    onChange={(event) => setMinimumScore(Number(event.target.value))}
+                    className="h-2 w-full cursor-pointer accent-[var(--accent)]"
+                    aria-label="Minimum AI score"
+                  />
+                  <div className="mt-2 flex justify-between text-[10px] text-white/40">
+                    <span>0</span>
+                    <span>50</span>
+                    <span>100</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -890,8 +1509,9 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
               type="button"
               onClick={() => setShowAddToListModal(true)}
               disabled={!selectedLeadIds.length || bulkActionInFlight !== "idle"}
-              className="rounded-full border border-white/15 bg-white/6 px-3 py-1 text-white/80 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full border border-cyan-300/35 bg-cyan-300/10 px-3 py-1 text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
+              <ListPlusIcon />
               Add to list
             </button>
             <button
@@ -955,9 +1575,10 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                   className="h-4 w-4 accent-[var(--accent)]"
                 />
               </th>
-              <th className="w-[22%] border-b border-white/10 px-5 py-4 font-medium">Company</th>
-              <th className="w-[16%] border-b border-white/10 px-5 py-4 font-medium">Product</th>
-              <th className="w-[26%] border-b border-white/10 px-5 py-4 font-medium">Emails</th>
+              <th className="w-[20%] border-b border-white/10 px-5 py-4 font-medium">Company</th>
+              <th className="w-[13%] border-b border-white/10 px-5 py-4 font-medium">Based in</th>
+              <th className="w-[15%] border-b border-white/10 px-5 py-4 font-medium">Product</th>
+              <th className="w-[24%] border-b border-white/10 px-5 py-4 font-medium">Emails</th>
               <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">AI score</th>
               <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Status</th>
               <th className="w-[12%] border-b border-white/10 px-5 py-4 font-medium text-center">Company link</th>
@@ -966,13 +1587,16 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
           <tbody>
             {pageLeads.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-5 py-16 text-center text-white/50">
-                  No leads match the selected filters.
+                <td colSpan={8} className="px-5 py-16 text-center text-white/50">
+                  {emptyLeadsMessage}
                 </td>
               </tr>
             ) : (
               pageLeads.map((lead) => {
                 const companyLink = resolveCompanyLink(lead);
+                const leadDomain = resolveLeadDomain(lead);
+                const leadLocation = displayLeadLocation(lead);
+                const leadCompanyName = displayLeadCompanyName(lead);
                 const leadStatusKind = statusKind(lead.status);
                 const leadStatusLabel = presentStatus(lead.status);
 
@@ -983,23 +1607,31 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                         type="checkbox"
                         checked={selectedLeadSet.has(lead.id)}
                         onChange={() => toggleLeadSelection(lead.id)}
-                        aria-label={`Select ${lead.companyName}`}
+                        aria-label={`Select ${leadCompanyName}`}
                         className="h-4 w-4 accent-[var(--accent)]"
                       />
                     </td>
                     <td className="px-5 py-4 align-top">
                       <div
                         className="max-w-[230px] truncate font-medium text-white"
-                        title={lead.companyName}
+                        title={leadCompanyName}
                       >
-                        {truncateWithEllipsis(lead.companyName, 36)}
+                        {truncateWithEllipsis(leadCompanyName, 36)}
                       </div>
                       <div
                         className="mt-1 max-w-[230px] truncate text-xs text-white/50"
-                        title={lead.domain ?? "No domain captured"}
+                        title={leadDomain ?? "No domain captured"}
                       >
-                        {truncateWithEllipsis(lead.domain ?? "No domain captured", 42)}
+                        {truncateWithEllipsis(leadDomain ?? "No domain captured", 42)}
                       </div>
+                    </td>
+                    <td className="px-5 py-4 align-top text-xs text-white/62">
+                      <span
+                        className="inline-block max-w-[150px] truncate rounded-full border border-white/10 bg-white/[0.045] px-3 py-1"
+                        title={leadLocation}
+                      >
+                        {truncateWithEllipsis(leadLocation, 22)}
+                      </span>
                     </td>
                     <td className="px-5 py-4 align-top text-white/72">
                       <span
@@ -1010,13 +1642,13 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                       </span>
                     </td>
                     <td className="px-5 py-4 align-top text-white/72">
-                      <div className="flex max-w-[320px] items-start gap-3">
-                        <div>
-                          <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/80">
+                      <div className="grid min-w-[218px] max-w-[320px] grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                        <div className="min-w-0">
+                          <span className="inline-flex max-w-full items-center truncate whitespace-nowrap rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/80">
                             {lead.emails.length ? `${lead.emails.length} captured` : "No emails"}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex shrink-0 items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setDraftLead(lead)}
@@ -1030,9 +1662,15 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                             type="button"
                             onClick={() => triggerSingleSendNoop(lead)}
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-emerald-300/35 bg-emerald-300/10 text-emerald-100 transition hover:bg-emerald-300/20 disabled:cursor-not-allowed disabled:opacity-45"
-                            disabled={!isApprovedStatus(lead.status)}
+                            disabled={!canSendLead(lead)}
                             aria-label={`Send email to ${lead.companyName}`}
-                            title={isApprovedStatus(lead.status) ? "Send" : "Approve to enable send"}
+                            title={
+                              canSendLead(lead)
+                                ? "Send"
+                                : lead.emails.length === 0
+                                  ? "No sendable recipients"
+                                  : "Approve to enable send"
+                            }
                           >
                             <SendIcon />
                           </button>
@@ -1113,16 +1751,122 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
         </div>
       </div>
 
+      {showClearInventoryConfirm ? (
+        <div
+          className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!clearingInventory) setShowClearInventoryConfirm(false);
+          }}
+        >
+          <div
+            className="animate-modal-card w-full max-w-md overflow-hidden rounded-3xl border border-rose-300/20 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="border-b border-white/10 px-6 py-5">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-rose-300/25 bg-rose-300/10 text-rose-100">
+                  <WarningIcon />
+                </span>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-rose-200">
+                    Clear inventory
+                  </p>
+                  <h3 className="mt-2 text-xl font-semibold text-white">Delete all inventory rows?</h3>
+                  <p className="mt-2 text-sm leading-6 text-white/65">
+                    This clears the lead inventory, saved lists, generated query data, and related database rows. This action cannot be undone from the app.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setShowClearInventoryConfirm(false)}
+                disabled={clearingInventory}
+                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/75 transition hover:border-white/20 hover:bg-white/8 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <CloseIcon />
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void clearInventory()}
+                disabled={clearingInventory}
+                className="inline-flex items-center gap-2 rounded-full border border-rose-300/40 bg-rose-300/12 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-300/22 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <TrashIcon />
+                {clearingInventory ? "Clearing..." : "Clear inventory"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {showDeleteListConfirm && selectedList ? (
+        <div
+          className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!deletingListId) setShowDeleteListConfirm(false);
+          }}
+        >
+          <div
+            className="animate-modal-card w-full max-w-md overflow-hidden rounded-3xl border border-rose-300/20 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="border-b border-white/10 px-6 py-5">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-rose-300/25 bg-rose-300/10 text-rose-100">
+                  <WarningIcon />
+                </span>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-rose-200">
+                    Delete saved list
+                  </p>
+                  <h3 className="mt-2 text-xl font-semibold text-white">
+                    Delete "{selectedList.name}"?
+                  </h3>
+                  <p className="mt-2 text-sm leading-6 text-white/65">
+                    This removes the saved list view only. The leads remain in the main inventory and can still be filtered or added to another list.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setShowDeleteListConfirm(false)}
+                disabled={!!deletingListId}
+                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/75 transition hover:border-white/20 hover:bg-white/8 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <CloseIcon />
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteSelectedList()}
+                disabled={!!deletingListId}
+                className="inline-flex items-center gap-2 rounded-full border border-rose-300/40 bg-rose-300/12 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-300/22 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <TrashIcon />
+                {deletingListId === selectedList.id ? "Deleting..." : "Delete list"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {draftLead ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
           onClick={closeDraftModal}
         >
           <div
-            className="max-h-[90vh] w-full max-w-3xl overflow-hidden rounded-3xl border border-white/10 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
+            className="animate-modal-card flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-white/10 px-6 py-5">
+            <div className="shrink-0 flex items-start justify-between gap-4 border-b border-white/10 px-6 py-5">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[var(--accent)]">
                   Draft email
@@ -1136,76 +1880,83 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
               <button
                 type="button"
                 onClick={closeDraftModal}
-                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/70 transition hover:border-white/20 hover:bg-white/8"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/70 transition hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/10 hover:text-white"
+                aria-label="Close draft email"
+                title="Close"
               >
-                Close
+                <CloseIcon />
               </button>
             </div>
 
-            <div className="grid gap-5 overflow-y-auto px-6 py-5 lg:grid-cols-[1fr_1.2fr]">
+            <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto px-6 py-5 lg:grid-cols-[1fr_1.2fr]">
               <div className="space-y-4 text-sm text-white/72">
-                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                  <p className="text-xs uppercase tracking-[0.22em] text-white/45">Recipients</p>
-                  <div className="mt-3 flex flex-wrap gap-2">
+                <div className="rounded-2xl border border-white/10 bg-[linear-gradient(180deg,rgba(255,255,255,0.075),rgba(255,255,255,0.035))] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs uppercase tracking-[0.22em] text-white/45">Recipients</p>
+                      <p className="mt-1 text-xs text-white/52">
+                        {(activeWorkingDraft?.recipients ?? []).length} sendable contact{(activeWorkingDraft?.recipients ?? []).length === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                    <span className="rounded-full border border-emerald-300/25 bg-emerald-300/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-100">
+                      Draft only
+                    </span>
+                  </div>
+                  <div className="mt-3 max-h-28 overflow-y-auto rounded-2xl border border-white/10 bg-slate-950/45 p-2">
+                    <div className="flex flex-wrap gap-2">
                     {(activeWorkingDraft?.recipients ?? []).length > 0 ? (
                       (activeWorkingDraft?.recipients ?? []).map((recipient) => (
                         <span
                           key={recipient}
-                          className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs text-white"
+                          className="inline-flex min-h-8 max-w-full min-w-0 items-center gap-2 rounded-full border border-cyan-200/20 bg-cyan-200/10 px-3 py-1 text-xs text-cyan-50 shadow-sm"
+                          title={recipient}
                         >
-                          {recipient}
+                          <span className="min-w-0 max-w-[220px] truncate sm:max-w-[260px]">
+                            {recipient}
+                          </span>
                           <button
                             type="button"
                             onClick={() => removeRecipient(recipient)}
-                            className="rounded-full border border-white/15 px-1.5 py-0.5 text-[10px] text-white/70 transition hover:bg-white/10 hover:text-white"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-cyan-100/20 text-cyan-50/70 transition hover:bg-cyan-100/10 hover:text-white"
                             aria-label={`Remove ${recipient}`}
                           >
-                            x
+                            <CloseIcon />
                           </button>
                         </span>
                       ))
                     ) : (
-                      <p className="text-sm text-white/60">No recipients yet.</p>
+                      <p className="px-2 py-1 text-sm text-white/60">No recipients yet.</p>
                     )}
+                    </div>
                   </div>
-                  <div className="mt-3 flex gap-2">
-                    <input
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <ModernInput
                       value={recipientInput}
-                      onChange={(event) => setRecipientInput(event.target.value)}
+                      onChange={(event) => {
+                        setRecipientInput(sanitizeEmailInput(event.target.value));
+                        setRecipientError(null);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
                           addRecipient();
                         }
                       }}
-                      placeholder="Add recipient email"
-                      className="w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
+                      maxLength={INPUT_LIMITS.email}
+                      invalid={!!recipientError}
+                      placeholder="Eg. purchasing@company.com"
+                      className="mt-0 h-10 min-h-10 flex-1"
                     />
                     <button
                       type="button"
                       onClick={addRecipient}
-                      className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-medium text-white/85 transition hover:bg-white/14"
+                      className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-300/12 px-3 text-xs font-semibold text-cyan-100 transition hover:-translate-y-0.5 hover:bg-cyan-300/20"
                     >
+                      <PlusIcon />
                       Add
                     </button>
                   </div>
-                </div>
-
-                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                  <p className="text-xs uppercase tracking-[0.22em] text-white/45">Subject</p>
-                  <input
-                    value={activeWorkingDraft?.subject ?? ""}
-                    onChange={(event) => {
-                      setDraftSavedNotice(null);
-                      updateWorkingDraft((current) => ({
-                        ...current,
-                        subject: event.target.value,
-                        dirty: true,
-                      }));
-                    }}
-                    placeholder={draftsLoading && !draftEmail ? "Generating subject..." : "Enter email subject"}
-                    className="mt-2 w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
-                  />
+                  {recipientError ? <p className="mt-2 text-xs text-rose-300">{recipientError}</p> : null}
                 </div>
 
                 <div className="rounded-2xl border border-[rgba(245,184,0,0.18)] bg-[rgba(245,184,0,0.08)] p-4 text-sm text-white/78">
@@ -1220,69 +1971,99 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                     {draftsError}
                   </div>
                 ) : null}
+                {showNoEmailDraftNotice ? (
+                  <div className="rounded-2xl border border-cyan-300/24 bg-cyan-300/10 p-4 text-sm text-cyan-50/84">
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">
+                      No email captured
+                    </p>
+                    <p className="mt-2 leading-6">
+                      We did not find a sendable email for this company yet. You can add a recipient manually above, or use the company/contact link to look for one before drafting.
+                    </p>
+                  </div>
+                ) : null}
               </div>
 
               <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
                 <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
-                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-white/45">
-                    Email body
-                  </p>
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-white/45">Email draft</p>
                   <span className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.12)] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.22em] text-[var(--accent)]">
                     Draft only
                   </span>
                 </div>
+                {showNoEmailDraftNotice ? (
+                  <div className="mt-4 rounded-2xl border border-dashed border-white/14 bg-white/[0.035] p-5 text-sm text-white/62">
+                    <p className="font-semibold text-white/82">Draft unavailable until a recipient is added.</p>
+                    <p className="mt-2 leading-6">
+                      Add an email address in the recipients panel to prepare this lead for outreach.
+                    </p>
+                  </div>
+                ) : null}
+                <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.04] p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/42">Subject</p>
+                  <ModernInput
+                    value={activeWorkingDraft?.subject ?? ""}
+                    onChange={(event) => {
+                      setDraftSavedNotice(null);
+                      updateWorkingDraft((current) => ({
+                        ...current,
+                        subject: sanitizeTextInput(event.target.value, INPUT_LIMITS.mediumText),
+                        dirty: true,
+                      }));
+                    }}
+                    maxLength={INPUT_LIMITS.mediumText}
+                    placeholder={draftsLoading && !draftEmail ? "Generating subject..." : "Enter email subject"}
+                    className="mt-2 text-base font-semibold text-white"
+                  />
+                </div>
                 <div className="mt-4">
-                  <textarea
+                  <ModernTextarea
                     value={activeWorkingDraft?.body ?? ""}
                     onChange={(event) => {
                       setDraftSavedNotice(null);
                       updateWorkingDraft((current) => ({
                         ...current,
-                        body: event.target.value,
+                        body: sanitizeLongTextInput(event.target.value, INPUT_LIMITS.longText),
                         dirty: true,
                       }));
                     }}
+                    maxLength={INPUT_LIMITS.longText}
                     placeholder={
                       draftsLoading && !draftEmail
                         ? "Generating compliant draft email..."
                         : "Draft is not available yet."
                     }
-                    className="mt-4 h-[46vh] min-h-[260px] w-full resize-y overflow-y-auto rounded-xl border border-white/15 bg-slate-950/70 p-3 text-sm leading-6 text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
+                    className="mt-0 h-[34vh] min-h-[220px] max-h-[360px] w-full resize-none overflow-y-auto rounded-xl border border-white/15 bg-slate-950/70 p-3 text-sm leading-6 text-white placeholder:text-white/35 focus:border-[rgba(245,184,0,0.4)] focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/10 px-6 py-4">
+            <div className="shrink-0 flex flex-wrap items-center justify-end gap-3 border-t border-white/10 px-6 py-4">
               {draftSavedNotice ? <p className="mr-auto text-xs text-emerald-300">{draftSavedNotice}</p> : null}
-              <button
-                type="button"
-                onClick={closeDraftModal}
-                className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/75 transition hover:border-white/20 hover:bg-white/8"
-              >
-                Close
-              </button>
               <button
                 type="button"
                 onClick={saveDraftEdits}
                 disabled={!activeWorkingDraft?.dirty}
-                className="rounded-full border border-cyan-300/35 bg-cyan-300/10 px-4 py-2 text-sm font-medium text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex items-center gap-2 rounded-full border border-cyan-300/35 bg-cyan-300/10 px-4 py-2 text-sm font-medium text-cyan-100 transition hover:-translate-y-0.5 hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0"
               >
+                <SaveIcon />
                 Save edits
               </button>
               <button
                 type="button"
                 onClick={() => void regenerateEmailDraft()}
-                disabled={regeneratingDraft}
-                className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-white/90 transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-45"
+                disabled={regeneratingDraft || !draftLeadHasCapturedEmails}
+                className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-white/90 transition hover:-translate-y-0.5 hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0"
               >
+                <RefreshIcon />
                 {regeneratingDraft ? "Regenerating..." : "Regenerate email"}
               </button>
               <button
                 type="button"
                 onClick={() => undefined}
-                className="rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-4 py-2 text-sm font-medium text-[var(--accent)] transition hover:bg-[rgba(245,184,0,0.24)]"
+                className="inline-flex items-center gap-2 rounded-full border border-[rgba(245,184,0,0.35)] bg-[rgba(245,184,0,0.16)] px-4 py-2 text-sm font-medium text-[var(--accent)] transition hover:-translate-y-0.5 hover:bg-[rgba(245,184,0,0.24)]"
               >
+                <SendIcon />
                 Send
               </button>
             </div>
@@ -1294,13 +2075,98 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
         isOpen={showAddToListModal}
         onClose={() => setShowAddToListModal(false)}
         leadIds={selectedLeadIds}
-        onSuccess={() => {
-          setBulkActionError(null);
-          setBulkActionNotice(
-            `Added ${selectedLeadIds.length} selected lead${selectedLeadIds.length === 1 ? "" : "s"} to a list.`,
-          );
+        onSuccess={(result) => {
+          void handleAddToListSuccess(result);
         }}
       />
+
+      {showApolloUploadModal ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!apolloUploadLoading) setShowApolloUploadModal(false);
+          }}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-3xl border border-white/10 bg-[rgba(7,14,31,0.98)] shadow-[0_30px_120px_rgba(0,0,0,0.55)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 px-6 py-5">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[var(--accent)]">
+                  Apollo CSV
+                </p>
+                <h3 className="mt-2 text-xl font-semibold text-white">Upload company data</h3>
+                <p className="mt-1 text-sm text-white/60">
+                  The file is ingested into the Postgres Apollo inventory.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApolloUploadModal(false)}
+                disabled={apolloUploadLoading}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/70 transition hover:border-white/20 hover:bg-white/8 disabled:cursor-not-allowed disabled:opacity-45"
+                aria-label="Close Apollo CSV upload"
+                title="Close"
+              >
+                <CloseIcon />
+              </button>
+            </div>
+
+            <div className="px-6 py-5">
+              <label className="block rounded-2xl border border-dashed border-white/18 bg-white/[0.04] px-4 py-5">
+                <span className="text-xs font-medium uppercase tracking-[0.22em] text-white/55">
+                  CSV file
+                </span>
+                <input
+                  ref={apolloFileInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  disabled={apolloUploadLoading}
+                  onChange={(event) => {
+                    setApolloUploadError(null);
+                    const file = event.target.files?.[0] ?? null;
+                    setApolloCsvFile(file);
+                  }}
+                  className="mt-3 block w-full text-sm text-white/75 file:mr-3 file:rounded-full file:border-0 file:bg-[rgba(245,184,0,0.16)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-[var(--accent)] hover:file:bg-[rgba(245,184,0,0.24)]"
+                />
+                {apolloCsvFile ? (
+                  <p className="mt-3 text-xs text-white/55">
+                    Selected {apolloCsvFile.name} ({Math.max(1, Math.round(apolloCsvFile.size / 1024))} KB)
+                  </p>
+                ) : null}
+              </label>
+
+              {apolloUploadError ? (
+                <p className="mt-3 rounded-2xl border border-rose-400/25 bg-rose-400/10 px-4 py-3 text-xs text-rose-200">
+                  {apolloUploadError}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/10 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setShowApolloUploadModal(false)}
+                disabled={apolloUploadLoading}
+                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/75 transition hover:border-white/20 hover:bg-white/8 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <CloseIcon />
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => void uploadApolloCsv()}
+                disabled={!apolloCsvFile || apolloUploadLoading}
+                className="inline-flex items-center gap-2 rounded-full border border-cyan-300/35 bg-cyan-300/10 px-4 py-2 text-sm font-medium text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <UploadIcon />
+                {apolloUploadLoading ? "Uploading..." : "Ingest CSV"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <ProgressOverlay
         open={emailProgressStage !== "idle"}

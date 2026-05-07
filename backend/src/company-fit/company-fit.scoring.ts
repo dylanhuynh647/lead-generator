@@ -6,7 +6,12 @@ import {
   ScoringContext,
   WholesaleSignal,
 } from './company-fit.types';
-import { confidenceRound, normalizeHeadcountBand, scoreBand, scoreRound } from './company-fit.util';
+import {
+  confidenceRound,
+  normalizeHeadcountBand,
+  scoreBand,
+  scoreRound,
+} from './company-fit.util';
 
 type EvidenceWithSource = {
   source: string;
@@ -37,14 +42,19 @@ function sourceSet(entries: Array<{ source: string }>): Set<string> {
   return new Set(entries.map((entry) => entry.source));
 }
 
-function adjustForDataQuality(baseScore: number, supportingSources: Set<string>): number {
+function adjustForDataQuality(
+  baseScore: number,
+  supportingSources: Set<string>,
+): number {
   if (baseScore > 0.5 && supportingSources.size < 2) {
     return 0.5;
   }
   return baseScore;
 }
 
-function weightedAverage(values: Array<{ value: number; weight: number }>): number | null {
+function weightedAverage(
+  values: Array<{ value: number; weight: number }>,
+): number | null {
   if (!values.length) return null;
   const totalWeight = values.reduce((sum, v) => sum + v.weight, 0);
   if (totalWeight <= 0) return null;
@@ -67,7 +77,10 @@ function parentVerticalMatch(actual: string, target: string): boolean {
   return a.includes(t) || t.includes(a);
 }
 
-function resolveFundingStage(results: CollectorResult[]): { stage: FundingStage; conflicts: string[] } {
+function resolveFundingStage(results: CollectorResult[]): {
+  stage: FundingStage;
+  conflicts: string[];
+} {
   const signals = results.flatMap((result) => result.fundingSignals);
   if (!signals.length) {
     return { stage: 'Unknown', conflicts: [] };
@@ -84,19 +97,22 @@ function resolveFundingStage(results: CollectorResult[]): { stage: FundingStage;
 
   const winning = ranked[0].stage;
   const alternatives = new Set(
-    ranked
-      .map((signal) => signal.stage)
-      .filter((stage) => stage !== winning),
+    ranked.map((signal) => signal.stage).filter((stage) => stage !== winning),
   );
 
   const conflicts = alternatives.size
-    ? [`Funding stage conflict detected. Selected ${winning}; alternates: ${[...alternatives].join(', ')}`]
+    ? [
+        `Funding stage conflict detected. Selected ${winning}; alternates: ${[...alternatives].join(', ')}`,
+      ]
     : [];
 
   return { stage: winning, conflicts };
 }
 
-function sizeSignal(results: CollectorResult[], icp: ScoringContext['icp']): {
+function sizeSignal(
+  results: CollectorResult[],
+  icp: ScoringContext['icp'],
+): {
   score: number;
   headcountBand: CompanyFitComputation['headcount_band'];
   estimate: number | null;
@@ -110,27 +126,41 @@ function sizeSignal(results: CollectorResult[], icp: ScoringContext['icp']): {
     source: signal.source,
   }));
 
-  const avg = weightedAverage(weighted.map((v) => ({ value: v.value, weight: v.weight })));
+  const avg = weightedAverage(
+    weighted.map((v) => ({ value: v.value, weight: v.weight })),
+  );
   const estimate = avg == null ? null : Math.max(1, Math.round(avg));
   const sources = new Set(weighted.map((v) => v.source));
 
   let base = 0;
   if (estimate != null) {
-    if (estimate >= icp.headcount_ideal_min && estimate <= icp.headcount_ideal_max) {
+    if (
+      estimate >= icp.headcount_ideal_min &&
+      estimate <= icp.headcount_ideal_max
+    ) {
       base = 1;
     } else if (estimate >= icp.headcount_min && estimate <= icp.headcount_max) {
       base = 0.5;
     }
   }
 
-  const maxEstimate = headcountSignals.reduce((max, signal) => Math.max(max, signal.estimate), 0);
+  const maxEstimate = headcountSignals.reduce(
+    (max, signal) => Math.max(max, signal.estimate),
+    0,
+  );
   const minEstimate = headcountSignals.reduce(
     (min, signal) => Math.min(min, signal.estimate),
     headcountSignals[0]?.estimate ?? 0,
   );
   const conflicts: string[] = [];
-  if (headcountSignals.length >= 2 && minEstimate > 0 && maxEstimate / minEstimate >= 2.5) {
-    conflicts.push(`Headcount conflict detected from providers: range ${minEstimate}-${maxEstimate}.`);
+  if (
+    headcountSignals.length >= 2 &&
+    minEstimate > 0 &&
+    maxEstimate / minEstimate >= 2.5
+  ) {
+    conflicts.push(
+      `Headcount conflict detected from providers: range ${minEstimate}-${maxEstimate}.`,
+    );
   }
 
   const score = adjustForDataQuality(base, sources);
@@ -153,8 +183,12 @@ function productAlignmentSignal(results: CollectorResult[]): {
   const categories = results.flatMap((result) => result.categories);
   const useCases = results.flatMap((result) => result.useCases);
 
-  const matchedCategories = distinctBy(categories, (item) => normalized(item.term)).map((item) => item.term);
-  const matchedUseCases = distinctBy(useCases, (item) => normalized(item.term)).map((item) => item.term);
+  const matchedCategories = distinctBy(categories, (item) =>
+    normalized(item.term),
+  ).map((item) => item.term);
+  const matchedUseCases = distinctBy(useCases, (item) =>
+    normalized(item.term),
+  ).map((item) => item.term);
 
   const categoryMatch = matchedCategories.length > 0;
   const useCaseMatch = matchedUseCases.length > 0;
@@ -163,7 +197,10 @@ function productAlignmentSignal(results: CollectorResult[]): {
   if (categoryMatch && useCaseMatch) base = 1;
   else if (categoryMatch || useCaseMatch) base = 0.5;
 
-  const sources = new Set([...categories.map((item) => item.source), ...useCases.map((item) => item.source)]);
+  const sources = new Set([
+    ...categories.map((item) => item.source),
+    ...useCases.map((item) => item.source),
+  ]);
   const score = adjustForDataQuality(base, sources);
 
   const evidence = [
@@ -188,13 +225,19 @@ function productAlignmentSignal(results: CollectorResult[]): {
   };
 }
 
-function verticalSignal(results: CollectorResult[], icp: ScoringContext['icp']): {
+function verticalSignal(
+  results: CollectorResult[],
+  icp: ScoringContext['icp'],
+): {
   score: number;
   matched: string[];
   sources: Set<string>;
 } {
   const verticalSignals = results.flatMap((result) => result.verticals);
-  const normalizedTargets = icp.target_verticals.map((target) => ({ raw: target, normalized: normalized(target) }));
+  const normalizedTargets = icp.target_verticals.map((target) => ({
+    raw: target,
+    normalized: normalized(target),
+  }));
 
   const exact = new Set<string>();
   const parent = new Set<string>();
@@ -225,7 +268,11 @@ function verticalSignal(results: CollectorResult[], icp: ScoringContext['icp']):
 
 function wholesaleSignal(results: CollectorResult[]): {
   score: number;
-  flattened: Array<{ signal: WholesaleSignal['signal']; confidence: number; source: string }>;
+  flattened: Array<{
+    signal: WholesaleSignal['signal'];
+    confidence: number;
+    source: string;
+  }>;
   sources: Set<string>;
 } {
   const allSignals = results.flatMap((result) => result.wholesaleSignals);
@@ -233,7 +280,10 @@ function wholesaleSignal(results: CollectorResult[]): {
     return { score: 0, flattened: [], sources: new Set<string>() };
   }
 
-  const grouped = new Map<WholesaleSignal['signal'], Array<{ confidence: number; source: string }>>();
+  const grouped = new Map<
+    WholesaleSignal['signal'],
+    Array<{ confidence: number; source: string }>
+  >();
   for (const signal of allSignals) {
     const bucket = grouped.get(signal.signal) ?? [];
     bucket.push({ confidence: signal.confidence, source: signal.source });
@@ -241,7 +291,10 @@ function wholesaleSignal(results: CollectorResult[]): {
   }
 
   const flattened = [...grouped.entries()].map(([signal, values]) => {
-    const strongest = values.reduce((max, value) => Math.max(max, value.confidence), 0);
+    const strongest = values.reduce(
+      (max, value) => Math.max(max, value.confidence),
+      0,
+    );
     const source = values[0]?.source ?? 'unknown';
     return {
       signal,
@@ -250,7 +303,9 @@ function wholesaleSignal(results: CollectorResult[]): {
     };
   });
 
-  const detectedCount = flattened.filter((signal) => signal.confidence >= 0.55).length;
+  const detectedCount = flattened.filter(
+    (signal) => signal.confidence >= 0.55,
+  ).length;
   let base = 0;
   if (detectedCount >= 3) base = 1;
   else if (detectedCount >= 1) base = 0.5;
@@ -258,14 +313,25 @@ function wholesaleSignal(results: CollectorResult[]): {
   const sources = new Set(flattened.map((signal) => signal.source));
   return {
     score: adjustForDataQuality(base, sources),
-    flattened: flattened.map((signal) => ({ signal: signal.signal, confidence: signal.confidence, source: signal.source })),
+    flattened: flattened.map((signal) => ({
+      signal: signal.signal,
+      confidence: signal.confidence,
+      source: signal.source,
+    })),
     sources,
   };
 }
 
-function mergeTechStack(results: CollectorResult[], context: ScoringContext): CompanyFitComputation['tech_stack'] {
-  const competitor = new Set(context.icp.competitor_tools.map((item) => normalized(item)));
-  const compatible = new Set(context.icp.compatible_tools.map((item) => normalized(item)));
+function mergeTechStack(
+  results: CollectorResult[],
+  context: ScoringContext,
+): CompanyFitComputation['tech_stack'] {
+  const competitor = new Set(
+    context.icp.competitor_tools.map((item) => normalized(item)),
+  );
+  const compatible = new Set(
+    context.icp.compatible_tools.map((item) => normalized(item)),
+  );
 
   const merged = new Map<string, { name: string; category: string }>();
   for (const tech of results.flatMap((result) => result.techStack)) {
@@ -290,12 +356,17 @@ function aggregateContacts(results: CollectorResult[]): {
   seniorityMix: CompanyFitComputation['seniority_mix'];
   intentSignals: string[];
 } {
-  const byCanonical = new Map<string, CompanyFitComputation['contacts_from_company'][number]>();
+  const byCanonical = new Map<
+    string,
+    CompanyFitComputation['contacts_from_company'][number]
+  >();
   for (const contact of results.flatMap((result) => result.contacts)) {
     const key = contact.canonicalId || contact.address;
     if (!key) continue;
     const existing = byCanonical.get(key);
-    const intents = Array.from(new Set([...(existing?.intent_signals ?? []), ...contact.intentSignals]));
+    const intents = Array.from(
+      new Set([...(existing?.intent_signals ?? []), ...contact.intentSignals]),
+    );
     byCanonical.set(key, {
       address: contact.address,
       canonical_id: contact.canonicalId,
@@ -308,9 +379,12 @@ function aggregateContacts(results: CollectorResult[]): {
 
   const contacts = [...byCanonical.values()];
   const seniorityMix: CompanyFitComputation['seniority_mix'] = {
-    executive: contacts.filter((contact) => contact.seniority === 'executive').length,
-    director: contacts.filter((contact) => contact.seniority === 'director').length,
-    manager: contacts.filter((contact) => contact.seniority === 'manager').length,
+    executive: contacts.filter((contact) => contact.seniority === 'executive')
+      .length,
+    director: contacts.filter((contact) => contact.seniority === 'director')
+      .length,
+    manager: contacts.filter((contact) => contact.seniority === 'manager')
+      .length,
     IC: contacts.filter((contact) => contact.seniority === 'IC').length,
   };
 
@@ -329,17 +403,65 @@ function aggregateContacts(results: CollectorResult[]): {
   };
 }
 
-function compileReasoning(entries: EvidenceWithSource[], labels: string[]): string[] {
+function compileReasoning(
+  entries: EvidenceWithSource[],
+  labels: string[],
+): string[] {
   const sorted = [...entries].sort((a, b) => b.score - a.score);
   const out: string[] = [];
   for (const [index, entry] of sorted.entries()) {
     const label = labels[index] ?? `factor_${index + 1}`;
-    out.push(`${label}: contribution=${entry.score.toFixed(3)} (source=${entry.source})`);
+    out.push(
+      `${label}: contribution=${entry.score.toFixed(3)} (source=${entry.source})`,
+    );
   }
   return out;
 }
 
-export function computeCompanyFit(context: ScoringContext): CompanyFitComputation {
+function productRubricSignal(
+  rubric: ScoringContext['productRubric'],
+  collectors: ScoringContext['collectors'],
+): { score: number; reasoning: string[]; detractors: string[] } | null {
+  if (!rubric?.length) return null;
+  const evidenceText = collectors
+    .flatMap((collector) => [
+      ...collector.categories.map((item) => item.matched),
+      ...collector.useCases.map((item) => item.matched),
+      ...collector.verticals.map((item) => item.value),
+      ...collector.wholesaleSignals.map((item) => item.snippet ?? item.signal),
+      ...collector.intentSignals,
+      ...collector.evidenceSnippets.map((item) => item.snippet),
+    ])
+    .join(' ')
+    .toLowerCase();
+  const totalWeight = rubric.reduce((sum, row) => sum + row.weight, 0) || 1;
+  let matchedWeight = 0;
+  const reasoning: string[] = [];
+  const detractors: string[] = [];
+
+  for (const row of rubric) {
+    const words = normalized(row.criterion)
+      .split(/\s+/)
+      .filter((word) => word.length >= 4);
+    const matched = words.some((word) => evidenceText.includes(word));
+    if (matched) {
+      matchedWeight += row.weight;
+      reasoning.push(`product_rubric: yes (${row.weight}) ${row.criterion}`);
+    } else {
+      detractors.push(`product_rubric: no (${row.weight}) ${row.criterion}`);
+    }
+  }
+
+  return {
+    score: scoreRound(matchedWeight / totalWeight),
+    reasoning,
+    detractors,
+  };
+}
+
+export function computeCompanyFit(
+  context: ScoringContext,
+): CompanyFitComputation {
   const { collectors, icp } = context;
 
   const product = productAlignmentSignal(collectors);
@@ -350,12 +472,16 @@ export function computeCompanyFit(context: ScoringContext): CompanyFitComputatio
   const tech = mergeTechStack(collectors, context);
   const contactAggregate = aggregateContacts(collectors);
 
-  const fitScore = scoreRound(
+  const globalFitScore = scoreRound(
     product.score * icp.weights.product_alignment +
       size.score * icp.weights.size +
       vertical.score * icp.weights.vertical +
       wholesale.score * icp.weights.wholesale_posture,
   );
+  const rubric = productRubricSignal(context.productRubric, collectors);
+  const fitScore = rubric
+    ? scoreRound(rubric.score * 0.7 + globalFitScore * 0.3)
+    : globalFitScore;
 
   const evidenceSnippets = distinctBy(
     collectors.flatMap((result) => result.evidenceSnippets),
@@ -364,19 +490,39 @@ export function computeCompanyFit(context: ScoringContext): CompanyFitComputatio
 
   const scoreReasoning = compileReasoning(
     [
-      { source: [...product.sources][0] ?? 'n/a', score: product.score * icp.weights.product_alignment },
-      { source: [...size.sources][0] ?? 'n/a', score: size.score * icp.weights.size },
-      { source: [...vertical.sources][0] ?? 'n/a', score: vertical.score * icp.weights.vertical },
-      { source: [...wholesale.sources][0] ?? 'n/a', score: wholesale.score * icp.weights.wholesale_posture },
+      {
+        source: [...product.sources][0] ?? 'n/a',
+        score: product.score * icp.weights.product_alignment,
+      },
+      {
+        source: [...size.sources][0] ?? 'n/a',
+        score: size.score * icp.weights.size,
+      },
+      {
+        source: [...vertical.sources][0] ?? 'n/a',
+        score: vertical.score * icp.weights.vertical,
+      },
+      {
+        source: [...wholesale.sources][0] ?? 'n/a',
+        score: wholesale.score * icp.weights.wholesale_posture,
+      },
     ],
     ['product_alignment', 'size', 'vertical', 'wholesale_posture'],
   );
+  if (rubric) {
+    scoreReasoning.unshift(...rubric.reasoning);
+  }
 
   const scoreDetractors: string[] = [
     ...product.detractors,
-    ...(size.score === 0 ? ['Headcount is outside configured ICP size bands or missing.'] : []),
+    ...(size.score === 0
+      ? ['Headcount is outside configured ICP size bands or missing.']
+      : []),
     ...(vertical.score === 0 ? ['No overlapping ICP vertical found.'] : []),
-    ...(wholesale.score === 0 ? ['No wholesale buyer posture signals detected.'] : []),
+    ...(wholesale.score === 0
+      ? ['No wholesale buyer posture signals detected.']
+      : []),
+    ...(rubric?.detractors ?? []),
   ];
 
   const sufficientDimensions = [
@@ -387,7 +533,9 @@ export function computeCompanyFit(context: ScoringContext): CompanyFitComputatio
   ].filter(Boolean).length;
 
   const confidence = confidenceRound(sufficientDimensions / 4);
-  const wholesaleSupportCount = wholesale.flattened.filter((entry) => entry.confidence >= 0.55).length;
+  const wholesaleSupportCount = wholesale.flattened.filter(
+    (entry) => entry.confidence >= 0.55,
+  ).length;
 
   return {
     domain: context.domain,
@@ -399,9 +547,14 @@ export function computeCompanyFit(context: ScoringContext): CompanyFitComputatio
     size_score: scoreRound(size.score),
     headcount_band: size.headcountBand,
     vertical_score: scoreRound(vertical.score),
-    vertical_matched: distinctBy(vertical.matched, (value) => normalized(value)),
+    vertical_matched: distinctBy(vertical.matched, (value) =>
+      normalized(value),
+    ),
     wholesale_posture_score: scoreRound(wholesale.score),
-    wholesale_signals: wholesale.flattened.map((entry) => ({ signal: entry.signal, confidence: entry.confidence })),
+    wholesale_signals: wholesale.flattened.map((entry) => ({
+      signal: entry.signal,
+      confidence: entry.confidence,
+    })),
     tech_stack: tech,
     funding_stage: funding.stage,
     contacts_from_company: contactAggregate.contacts,
@@ -409,9 +562,15 @@ export function computeCompanyFit(context: ScoringContext): CompanyFitComputatio
     seniority_mix: contactAggregate.seniorityMix,
     intent_signals_aggregate: contactAggregate.intentSignals,
     score_reasoning: scoreReasoning,
-    score_detractors: distinctBy([...scoreDetractors, ...context.conflicts, ...funding.conflicts], (entry) => entry),
+    score_detractors: distinctBy(
+      [...scoreDetractors, ...context.conflicts, ...funding.conflicts],
+      (entry) => entry,
+    ),
     evidence_snippets: evidenceSnippets,
-    sources_used: distinctBy(collectors.map((result) => result.provider), (entry) => entry),
+    sources_used: distinctBy(
+      collectors.map((result) => result.provider),
+      (entry) => entry,
+    ),
     confidence,
     requires_review:
       confidence < 0.5 || product.confidence < 0.6 || wholesaleSupportCount < 2,

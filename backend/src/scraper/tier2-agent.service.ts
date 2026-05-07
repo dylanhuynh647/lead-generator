@@ -8,12 +8,21 @@ import { AgentRunLog, AgentRunStep } from '../entities/agent-run-log.entity';
 import { AgentRunOutcome, LeadSourceType } from '../entities/enums';
 import { Lead } from '../entities/lead.entity';
 import { ProductProfile } from '../entities/product-profile.entity';
-import { resolveAiBackupModel, resolveAiBaseUrl, resolveAiModel, resolveOpenRouterApiKey } from '../ai/ai.config';
+import {
+  resolveAiBackupModel,
+  resolveAiBaseUrl,
+  resolveAiModel,
+  resolveOpenRouterApiKey,
+} from '../ai/ai.config';
 import { extractEmailsFromText } from './extract-emails';
 import { parseHtmlPage } from './html.util';
 import { ScraperService } from './scraper.service';
 import type { WebsiteLeadPayload } from './website.adapter';
-import { normalizeHref, registrableHost, sameRegistrableDomain } from './url.util';
+import {
+  normalizeHref,
+  registrableHost,
+  sameRegistrableDomain,
+} from './url.util';
 
 type AgentPersistResult = {
   persisted: boolean;
@@ -21,7 +30,9 @@ type AgentPersistResult = {
   leadId?: string;
 };
 
-type AgentPersistLeadFn = (payload: WebsiteLeadPayload) => Promise<AgentPersistResult>;
+type AgentPersistLeadFn = (
+  payload: WebsiteLeadPayload,
+) => Promise<AgentPersistResult>;
 
 export type AgentRunExecutionInput = {
   scrapeJobId: string;
@@ -115,13 +126,32 @@ export class Tier2AgentService {
     this.aiBaseUrl = resolveAiBaseUrl(this.config);
     this.model = resolveAiModel(this.config);
     this.backupModel = resolveAiBackupModel(this.config);
-    this.maxToolCalls = clampInt(this.config.get('AGENT_MAX_TOOL_CALLS'), 8, 1, 20);
-    this.timeoutMs = clampInt(this.config.get('AGENT_TIMEOUT_MS'), 30_000, 3_000, 120_000);
-    this.maxConcurrentRuns = clampInt(this.config.get('TIER2_MAX_CONCURRENCY'), 2, 1, 12);
-    const override = (this.config.get<string>('AGENT_SYSTEM_PROMPT_OVERRIDE') ?? '').trim();
+    this.maxToolCalls = clampInt(
+      this.config.get('AGENT_MAX_TOOL_CALLS'),
+      8,
+      1,
+      20,
+    );
+    this.timeoutMs = clampInt(
+      this.config.get('AGENT_TIMEOUT_MS'),
+      30_000,
+      3_000,
+      120_000,
+    );
+    this.maxConcurrentRuns = clampInt(
+      this.config.get('TIER2_MAX_CONCURRENCY'),
+      2,
+      1,
+      12,
+    );
+    const override = (
+      this.config.get<string>('AGENT_SYSTEM_PROMPT_OVERRIDE') ?? ''
+    ).trim();
     this.systemPrompt = override || DEFAULT_SYSTEM_PROMPT;
 
-    this.logger.log(`Tier 2 agent configured for model ${this.model} (backup=${this.backupModel}) via ${this.aiBaseUrl}`);
+    this.logger.log(
+      `Tier 2 agent configured for model ${this.model} (backup=${this.backupModel}) via ${this.aiBaseUrl}`,
+    );
   }
 
   async run(input: AgentRunExecutionInput): Promise<AgentRunExecutionResult> {
@@ -141,7 +171,10 @@ export class Tier2AgentService {
     let skippedReason: string | undefined;
     let finalised = false;
 
-    const markFinalSkip = (reason: string, skipOutcome: AgentRunOutcome): void => {
+    const markFinalSkip = (
+      reason: string,
+      skipOutcome: AgentRunOutcome,
+    ): void => {
       if (finalised) return;
       finalised = true;
       skippedReason = reason;
@@ -221,14 +254,10 @@ export class Tier2AgentService {
 
           toolCallsUsed += 1;
           const args = parseJsonObject(call.function.arguments);
-          const result = await this.executeTool(
-            call.function.name,
-            args,
-            {
-              input,
-              pageCache,
-            },
-          );
+          const result = await this.executeTool(call.function.name, args, {
+            input,
+            pageCache,
+          });
 
           steps.push({
             tool: call.function.name,
@@ -256,7 +285,9 @@ export class Tier2AgentService {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Tier 2 agent run failed for ${input.companyUrl}: ${message}`);
+      this.logger.warn(
+        `Tier 2 agent run failed for ${input.companyUrl}: ${message}`,
+      );
       if (!finalised) {
         markFinalSkip('agent_runtime_error', AgentRunOutcome.SKIPPED);
       }
@@ -310,7 +341,11 @@ export class Tier2AgentService {
       switch (toolName) {
         case 'fetch_page': {
           const url = String(args.url ?? '').trim();
-          const page = await this.fetchPage(url, ctx.input.companyUrl, ctx.pageCache);
+          const page = await this.fetchPage(
+            url,
+            ctx.input.companyUrl,
+            ctx.pageCache,
+          );
           return {
             modelOutput: {
               text: page.text,
@@ -321,7 +356,9 @@ export class Tier2AgentService {
 
         case 'extract_emails': {
           const text = String(args.text ?? '');
-          const emails = filterBusinessEmails(extractEmailsFromText(text)).slice(0, 12);
+          const emails = filterBusinessEmails(
+            extractEmailsFromText(text),
+          ).slice(0, 12);
           return {
             modelOutput: {
               emails,
@@ -331,8 +368,14 @@ export class Tier2AgentService {
 
         case 'follow_link': {
           const baseUrl = String(args.baseUrl ?? ctx.input.companyUrl).trim();
-          const hint = String(args.linkHint ?? '').trim().toLowerCase();
-          const basePage = await this.fetchPage(baseUrl, ctx.input.companyUrl, ctx.pageCache);
+          const hint = String(args.linkHint ?? '')
+            .trim()
+            .toLowerCase();
+          const basePage = await this.fetchPage(
+            baseUrl,
+            ctx.input.companyUrl,
+            ctx.pageCache,
+          );
 
           const candidates = basePage.linkRecords
             .map((link) => ({
@@ -353,7 +396,11 @@ export class Tier2AgentService {
           }
 
           const selected = candidates[0].link.href;
-          const page = await this.fetchPage(selected, ctx.input.companyUrl, ctx.pageCache);
+          const page = await this.fetchPage(
+            selected,
+            ctx.input.companyUrl,
+            ctx.pageCache,
+          );
           return {
             modelOutput: {
               url: page.url,
@@ -363,7 +410,9 @@ export class Tier2AgentService {
         }
 
         case 'check_duplicate': {
-          const incoming = String(args.domain ?? '').trim().toLowerCase();
+          const incoming = String(args.domain ?? '')
+            .trim()
+            .toLowerCase();
           const domain = incoming || registrableHost(ctx.input.companyUrl);
           if (!domain) {
             return { modelOutput: { exists: false } };
@@ -389,9 +438,12 @@ export class Tier2AgentService {
             };
           }
 
-          const duplicateDomain = payload.domain || registrableHost(payload.sourceUrl);
+          const duplicateDomain =
+            payload.domain || registrableHost(payload.sourceUrl);
           if (duplicateDomain) {
-            const existing = await this.leads.findOne({ where: { domain: duplicateDomain } });
+            const existing = await this.leads.findOne({
+              where: { domain: duplicateDomain },
+            });
             if (existing) {
               return {
                 modelOutput: {
@@ -427,9 +479,16 @@ export class Tier2AgentService {
         }
 
         case 'mark_skip': {
-          const reason = String(args.reason ?? 'agent_exhausted').trim() || 'agent_exhausted';
-          const url = String(args.url ?? ctx.input.companyUrl).trim() || ctx.input.companyUrl;
-          const outcome = reason === 'duplicate' ? AgentRunOutcome.DUPLICATE : AgentRunOutcome.SKIPPED;
+          const reason =
+            String(args.reason ?? 'agent_exhausted').trim() ||
+            'agent_exhausted';
+          const url =
+            String(args.url ?? ctx.input.companyUrl).trim() ||
+            ctx.input.companyUrl;
+          const outcome =
+            reason === 'duplicate'
+              ? AgentRunOutcome.DUPLICATE
+              : AgentRunOutcome.SKIPPED;
           return {
             modelOutput: {
               skipped: true,
@@ -446,13 +505,19 @@ export class Tier2AgentService {
 
         case 'find_page': {
           const domainArg = String(args.domain ?? '').trim();
-          const host = domainArg.replace(/^https?:\/\//i, '').replace(/\/.*/g, '') || registrableHost(ctx.input.companyUrl);
+          const host =
+            domainArg.replace(/^https?:\/\//i, '').replace(/\/.*/g, '') ||
+            registrableHost(ctx.input.companyUrl);
           const pageType = String(args.pageType ?? 'contact').toLowerCase();
 
           const candidates = this.pageTypeCandidates(host, pageType);
           for (const candidate of candidates) {
             try {
-              const page = await this.fetchPage(candidate, ctx.input.companyUrl, ctx.pageCache);
+              const page = await this.fetchPage(
+                candidate,
+                ctx.input.companyUrl,
+                ctx.pageCache,
+              );
               if (page.text.length > 0) {
                 return {
                   modelOutput: {
@@ -496,7 +561,8 @@ export class Tier2AgentService {
   ): Promise<CachedPage> {
     const normalized = this.normalizeToolUrl(url, companyUrl);
     if (!normalized) throw new Error('invalid_url');
-    if (!sameRegistrableDomain(normalized, companyUrl)) throw new Error('cross_domain_blocked');
+    if (!sameRegistrableDomain(normalized, companyUrl))
+      throw new Error('cross_domain_blocked');
 
     const cached = pageCache.get(normalized);
     if (cached) return cached;
@@ -529,10 +595,14 @@ export class Tier2AgentService {
     }
 
     const pageUrl = res.url || normalized;
-    if (!sameRegistrableDomain(pageUrl, companyUrl)) throw new Error('redirected_cross_domain');
+    if (!sameRegistrableDomain(pageUrl, companyUrl))
+      throw new Error('redirected_cross_domain');
 
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (!contentType.includes('text/html') && !contentType.includes('text/plain')) {
+    if (
+      !contentType.includes('text/html') &&
+      !contentType.includes('text/plain')
+    ) {
       throw new Error('unsupported_content_type');
     }
 
@@ -547,17 +617,18 @@ export class Tier2AgentService {
       const href = normalizeHref(pageUrl, hrefRaw);
       if (!href) return;
       if (!sameRegistrableDomain(href, siteRoot)) return;
-      const text = ($(el).text() || $(el).attr('aria-label') || '').replace(/\s+/g, ' ').trim();
+      const text = ($(el).text() || $(el).attr('aria-label') || '')
+        .replace(/\s+/g, ' ')
+        .trim();
       linkRecords.push({ href, text: text.slice(0, 180) });
     });
 
-    const dedupLinks = Array.from(new Set(linkRecords.map((l) => l.href))).slice(0, 60);
+    const dedupLinks = Array.from(
+      new Set(linkRecords.map((l) => l.href)),
+    ).slice(0, 60);
     const bodyText = contentType.includes('text/plain')
       ? raw
-      : $('body')
-          .text()
-          .replace(/\s+/g, ' ')
-          .trim();
+      : $('body').text().replace(/\s+/g, ' ').trim();
     const text = [parsed.description, bodyText]
       .filter(Boolean)
       .join(' ')
@@ -604,7 +675,13 @@ export class Tier2AgentService {
     if (!host) return [];
 
     const byType: Record<string, string[]> = {
-      contact: ['/contact', '/contact-us', '/get-in-touch', '/reach-us', '/hello'],
+      contact: [
+        '/contact',
+        '/contact-us',
+        '/get-in-touch',
+        '/reach-us',
+        '/hello',
+      ],
       team: ['/team', '/our-team', '/about/team', '/people'],
       about: ['/about', '/about-us', '/company', '/who-we-are'],
     };
@@ -617,19 +694,33 @@ export class Tier2AgentService {
     data: Record<string, unknown>,
     input: AgentRunExecutionInput,
   ): WebsiteLeadPayload {
-    const sourceUrl = this.normalizeToolUrl(String(data.sourceUrl ?? input.companyUrl), input.companyUrl) ?? input.companyUrl;
-    const domainInput = String(data.domain ?? '').trim().toLowerCase();
-    const domain = domainInput || registrableHost(sourceUrl) || input.seed.domain || null;
+    const sourceUrl =
+      this.normalizeToolUrl(
+        String(data.sourceUrl ?? input.companyUrl),
+        input.companyUrl,
+      ) ?? input.companyUrl;
+    const domainInput = String(data.domain ?? '')
+      .trim()
+      .toLowerCase();
+    const domain =
+      domainInput || registrableHost(sourceUrl) || input.seed.domain || null;
 
     const fromArray = Array.isArray(data.emails)
       ? data.emails.map((v) => String(v).trim())
       : [];
     const fromSingle = String(data.email ?? '').trim();
-    const emails = filterBusinessEmails([...fromArray, ...(fromSingle ? [fromSingle] : [])]);
+    const emails = filterBusinessEmails([
+      ...fromArray,
+      ...(fromSingle ? [fromSingle] : []),
+    ]);
 
-    const companyName = String(data.companyName ?? input.seed.companyName ?? '').trim() || input.seed.companyName;
+    const companyName =
+      String(data.companyName ?? input.seed.companyName ?? '').trim() ||
+      input.seed.companyName;
 
-    const contactUrl = data.contactUrl ? this.normalizeToolUrl(String(data.contactUrl), sourceUrl) : undefined;
+    const contactUrl = data.contactUrl
+      ? this.normalizeToolUrl(String(data.contactUrl), sourceUrl)
+      : undefined;
     const consentBasisUrl = data.consentBasisUrl
       ? this.normalizeToolUrl(String(data.consentBasisUrl), sourceUrl)
       : sourceUrl;
@@ -642,9 +733,13 @@ export class Tier2AgentService {
       contactUrl: contactUrl || undefined,
       sourceUrl,
       searchQuery: input.seed.searchQuery,
-      initialSummary: String(data.summary ?? input.seed.initialSummary ?? '').slice(0, 800),
-      location: String(data.location ?? input.seed.location ?? '').trim() || undefined,
-      industry: String(data.industry ?? input.seed.industry ?? '').trim() || undefined,
+      initialSummary: String(
+        data.summary ?? input.seed.initialSummary ?? '',
+      ).slice(0, 800),
+      location:
+        String(data.location ?? input.seed.location ?? '').trim() || undefined,
+      industry:
+        String(data.industry ?? input.seed.industry ?? '').trim() || undefined,
       sourceType: input.sourceType,
     };
   }
@@ -670,7 +765,13 @@ export class Tier2AgentService {
     toolCalls: ChatToolCall[];
     tokensUsed: number | null;
   }> {
-    const models = Array.from(new Set([this.model, this.backupModel].filter((m) => String(m).trim().length > 0)));
+    const models = Array.from(
+      new Set(
+        [this.model, this.backupModel].filter(
+          (m) => String(m).trim().length > 0,
+        ),
+      ),
+    );
     let parsed: any = {};
     let response: Response | null = null;
     let lastError: unknown = null;
@@ -682,7 +783,9 @@ export class Tier2AgentService {
           {
             method: 'POST',
             headers: {
-              ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+              ...(this.apiKey
+                ? { Authorization: `Bearer ${this.apiKey}` }
+                : {}),
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
@@ -693,7 +796,9 @@ export class Tier2AgentService {
               temperature: 0.1,
               max_tokens: 800,
             }),
-            signal: AbortSignal.timeout(Math.max(1_500, Math.min(remainingMs, 15_000))),
+            signal: AbortSignal.timeout(
+              Math.max(1_500, Math.min(remainingMs, 15_000)),
+            ),
           },
           2,
         );
@@ -703,7 +808,11 @@ export class Tier2AgentService {
         if (!response.ok) {
           const parsedObj = asRecord(parsed);
           const parsedError = asRecord(parsedObj.error);
-          const message = String(parsedError.message ?? parsedObj.message ?? `AI HTTP ${response.status}`);
+          const message = String(
+            parsedError.message ??
+              parsedObj.message ??
+              `AI HTTP ${response.status}`,
+          );
           throw new Error(message);
         }
         break;
@@ -712,19 +821,25 @@ export class Tier2AgentService {
         response = null;
         if (index < models.length - 1) {
           const message = err instanceof Error ? err.message : String(err);
-          this.logger.warn(`Tier 2 model ${model} failed, trying backup (${message})`);
+          this.logger.warn(
+            `Tier 2 model ${model} failed, trying backup (${message})`,
+          );
         }
       }
     }
 
     if (!response) {
-      const message = lastError instanceof Error ? lastError.message : String(lastError);
+      const message =
+        lastError instanceof Error ? lastError.message : String(lastError);
       throw new Error(`ai_fetch_failed:${message}`);
     }
 
     const messageObj = asRecord(parsed?.choices?.[0]?.message);
-    const content = typeof messageObj.content === 'string' ? messageObj.content : '';
-    const rawToolCalls = Array.isArray(messageObj.tool_calls) ? messageObj.tool_calls : [];
+    const content =
+      typeof messageObj.content === 'string' ? messageObj.content : '';
+    const rawToolCalls = Array.isArray(messageObj.tool_calls)
+      ? messageObj.tool_calls
+      : [];
     const toolCalls = rawToolCalls
       .map((row) => asRecord(row))
       .map((row) => {
@@ -744,7 +859,9 @@ export class Tier2AgentService {
       })
       .filter((call): call is ChatToolCall => !!call);
 
-    const tokensFromHeaders = this.extractTokenUsageFromHeaders(response.headers);
+    const tokensFromHeaders = this.extractTokenUsageFromHeaders(
+      response.headers,
+    );
     const usageObject = asRecord(parsed.usage);
     const usageFromBody = asInt(usageObject.total_tokens);
 
@@ -755,7 +872,11 @@ export class Tier2AgentService {
     };
   }
 
-  private async fetchWithRetry(url: string, init: RequestInit, attempts = 2): Promise<Response> {
+  private async fetchWithRetry(
+    url: string,
+    init: RequestInit,
+    attempts = 2,
+  ): Promise<Response> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
@@ -836,7 +957,8 @@ export class Tier2AgentService {
         type: 'function',
         function: {
           name: 'check_duplicate',
-          description: 'Check whether the domain already exists in the leads table.',
+          description:
+            'Check whether the domain already exists in the leads table.',
           parameters: {
             type: 'object',
             properties: {
@@ -850,7 +972,8 @@ export class Tier2AgentService {
         type: 'function',
         function: {
           name: 'store_lead',
-          description: 'Store a found lead using company details and at least one business email.',
+          description:
+            'Store a found lead using company details and at least one business email.',
           parameters: {
             type: 'object',
             properties: {
@@ -894,7 +1017,8 @@ export class Tier2AgentService {
         type: 'function',
         function: {
           name: 'find_page',
-          description: 'Find likely page URLs (contact/team/about) on the target domain.',
+          description:
+            'Find likely page URLs (contact/team/about) on the target domain.',
           parameters: {
             type: 'object',
             properties: {
@@ -956,7 +1080,8 @@ function parseJsonObject(value: string): Record<string, any> {
 }
 
 function asInt(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === 'number' && Number.isFinite(value))
+    return Math.trunc(value);
   if (typeof value === 'string') {
     const n = Number.parseInt(value, 10);
     if (Number.isFinite(n)) return n;
@@ -964,7 +1089,12 @@ function asInt(value: unknown): number | null {
   return null;
 }
 
-function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const num = asInt(value);
   if (num == null) return fallback;
   return Math.max(min, Math.min(max, num));

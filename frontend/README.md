@@ -20,5 +20,9 @@ npm run lint
 ## Notes
 
 - The main workflow lives in `src/app/generate-leads-form.tsx`.
+- The interactive dotted/warped background lives in `src/components/interactive-background.tsx`.
+- Lead inventory and email draft review live in `src/app/leads-table.tsx`.
+- The lead generation form has required product targeting fields and optional commercial fields used by backend email draft reasoning.
+- The Next config sets `turbopack.root` to the frontend directory to avoid workspace-root warnings in repos with multiple lockfiles.
 - For full setup instructions, see the root [Setup guide](../SETUP.md).
 - For the project overview, see the root [README](../README.md).

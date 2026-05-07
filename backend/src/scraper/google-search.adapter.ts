@@ -1,8 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isBlockedContentDomain } from '../common/content-domain-blocklist';
 import { LeadSourceType } from '../entities/enums';
 import { WebsiteAdapter, type WebsiteLeadPayload } from './website.adapter';
-import { SlidingWindowRateLimiter, clampInt } from './rate-limiter.util';
+import {
+  SlidingWindowRateLimiter,
+  clampInt,
+  mapConcurrent,
+} from './rate-limiter.util';
 
 type CustomSearchItem = {
   title?: string;
@@ -15,8 +20,8 @@ type CustomSearchItem = {
 };
 
 @Injectable()
-export class MapsAdapter {
-  private readonly logger = new Logger(MapsAdapter.name);
+export class GoogleSearchAdapter {
+  private readonly logger = new Logger(GoogleSearchAdapter.name);
   private readonly limiter: SlidingWindowRateLimiter;
   private readonly enabled: boolean;
 
@@ -24,7 +29,10 @@ export class MapsAdapter {
     private readonly config: ConfigService,
     private readonly website: WebsiteAdapter,
   ) {
-    this.enabled = String(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true') !== 'false';
+    this.enabled =
+      String(
+        this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED') ?? 'true',
+      ) !== 'false';
     const perMinute = clampInt(
       this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_RATE_PER_MIN'),
       45,
@@ -41,19 +49,48 @@ export class MapsAdapter {
   }
 
   private maxListings(): number {
-    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_RESULTS'), 20, 1, 60);
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_RESULTS'),
+      20,
+      1,
+      100,
+    );
   }
 
   private maxPages(): number {
-    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES'), 2, 1, 5);
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_MAX_PAGES'),
+      2,
+      1,
+      5,
+    );
   }
 
   private requestTimeoutMs(): number {
-    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_TIMEOUT_MS'), 18_000, 3_000, 90_000);
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_TIMEOUT_MS'),
+      10_000,
+      3_000,
+      90_000,
+    );
   }
 
   private perListingCrawlTimeoutMs(): number {
-    return clampInt(this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_TIMEOUT_MS'), 12_000, 2_000, 60_000);
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_TIMEOUT_MS'),
+      6_000,
+      2_000,
+      60_000,
+    );
+  }
+
+  private crawlConcurrency(): number {
+    return clampInt(
+      this.config.get('SCRAPER_APIFY_GOOGLE_SEARCH_CRAWL_CONCURRENCY'),
+      4,
+      1,
+      12,
+    );
   }
 
   private apifyToken(): string {
@@ -61,11 +98,17 @@ export class MapsAdapter {
   }
 
   private apifyGoogleSearchActorId(): string {
-    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ?? 'apify/google-search-scraper').trim();
+    return (
+      this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_ACTOR_ID') ??
+      'apify/google-search-scraper'
+    ).trim();
   }
 
   private querySuffix(): string {
-    return (this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_QUERY_SUFFIX') ?? 'company website').trim();
+    return (
+      this.config.get<string>('SCRAPER_APIFY_GOOGLE_SEARCH_QUERY_SUFFIX') ??
+      'company website'
+    ).trim();
   }
 
   private searchPageSize(): number {
@@ -88,7 +131,7 @@ export class MapsAdapter {
       'wikipedia.org',
       'reddit.com',
       'quora.com',
-    ].some((domain) => host.includes(domain));
+    ].some((domain) => host.includes(domain)) || isBlockedContentDomain(host);
   }
 
   private extractHost(url: string): string | null {
@@ -101,7 +144,10 @@ export class MapsAdapter {
 
   private toDisplayName(item: CustomSearchItem, fallbackUrl: string): string {
     const fromTitle = (item.title ?? '')
-      .replace(/\s*[\-|\u2013|\u2014|\|]\s*google\s*(maps|search|results)?/i, '')
+      .replace(
+        /\s*[\-|\u2013|\u2014|\|]\s*google\s*(maps|search|results)?/i,
+        '',
+      )
       .replace(/\s*[\-|\u2013|\u2014|\|].*$/i, '')
       .trim();
     if (fromTitle) return fromTitle;
@@ -113,7 +159,9 @@ export class MapsAdapter {
   }
 
   private resolveCandidateWebsite(item: CustomSearchItem): string | null {
-    const candidates = [item.url, item.link].filter((value): value is string => !!value && value.trim().length > 0);
+    const candidates = [item.url, item.link].filter(
+      (value): value is string => !!value && value.trim().length > 0,
+    );
 
     for (const raw of candidates) {
       const url = raw.trim();
@@ -151,13 +199,17 @@ export class MapsAdapter {
     if (!q) return [];
 
     if (!this.enabled) {
-      this.logger.warn('Apify Google search source is disabled by SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED=false');
+      this.logger.warn(
+        'Apify Google search source is disabled by SCRAPER_APIFY_GOOGLE_SEARCH_ENABLED=false',
+      );
       return [];
     }
 
     const apifyToken = this.apifyToken();
     if (!apifyToken) {
-      this.logger.warn('APIFY_TOKEN is required for maps search source when using Apify Google Search scraper.');
+      this.logger.warn(
+        'APIFY_TOKEN is required for maps search source when using Apify Google Search scraper.',
+      );
       return [];
     }
 
@@ -166,17 +218,19 @@ export class MapsAdapter {
       return [];
     }
 
-    const leads: WebsiteLeadPayload[] = [];
-    for (const item of results) {
+    const leads = await mapConcurrent(
+      results,
+      this.crawlConcurrency(),
+      async (item): Promise<WebsiteLeadPayload | null> => {
       const sourceUrl = this.fallbackSourceUrl(item);
-      if (!sourceUrl) continue;
+      if (!sourceUrl) return null;
 
       const website = this.resolveCandidateWebsite(item);
       const companyName = this.toDisplayName(item, sourceUrl);
       const location = undefined;
 
       if (!website) {
-        leads.push({
+        return {
           companyName,
           domain: null,
           emails: [],
@@ -184,15 +238,14 @@ export class MapsAdapter {
           sourceUrl,
           initialSummary: this.buildSummary(q, item),
           location,
-          sourceType: LeadSourceType.GOOGLE_MAPS,
+          sourceType: LeadSourceType.GOOGLE_SEARCH,
           searchQuery: q,
-        });
-        continue;
+        };
       }
 
       const crawled = await withTimeout(
         this.website.crawlFromSeed(website, {
-          sourceType: LeadSourceType.GOOGLE_MAPS,
+          sourceType: LeadSourceType.GOOGLE_SEARCH,
           sourceUrl,
           searchQuery: q,
           companyNameHint: companyName,
@@ -202,11 +255,10 @@ export class MapsAdapter {
       ).catch(() => null);
 
       if (crawled) {
-        leads.push(crawled);
-        continue;
+        return crawled;
       }
 
-      leads.push({
+      return {
         companyName,
         domain: null,
         emails: [],
@@ -214,10 +266,11 @@ export class MapsAdapter {
         sourceUrl,
         initialSummary: this.buildSummary(q, item),
         location,
-        sourceType: LeadSourceType.GOOGLE_MAPS,
+        sourceType: LeadSourceType.GOOGLE_SEARCH,
         searchQuery: q,
-      });
-    }
+      };
+      },
+    ).then((rows) => rows.filter((row): row is WebsiteLeadPayload => !!row));
 
     const seen = new Set<string>();
     const deduped: WebsiteLeadPayload[] = [];
@@ -228,11 +281,16 @@ export class MapsAdapter {
       deduped.push(lead);
     }
 
-    this.logger.log(`Apify Google search query "${q}": candidates=${results.length}, leads=${deduped.length}`);
+    this.logger.log(
+      `Apify Google search query "${q}": candidates=${results.length}, leads=${deduped.length}`,
+    );
     return deduped;
   }
 
-  private async searchCompanyCandidates(query: string, apifyToken: string): Promise<CustomSearchItem[]> {
+  private async searchCompanyCandidates(
+    query: string,
+    apifyToken: string,
+  ): Promise<CustomSearchItem[]> {
     const out: CustomSearchItem[] = [];
     const seen = new Set<string>();
     const q = `${query} ${this.querySuffix()}`.trim();
@@ -248,9 +306,14 @@ export class MapsAdapter {
     return out;
   }
 
-  private async fetchApifyGoogleSearchResults(query: string, apifyToken: string): Promise<CustomSearchItem[]> {
+  private async fetchApifyGoogleSearchResults(
+    query: string,
+    apifyToken: string,
+  ): Promise<CustomSearchItem[]> {
     const actorPath = this.apifyGoogleSearchActorId().replace(/\//g, '~');
-    const url = new URL(`https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`);
+    const url = new URL(
+      `https://api.apify.com/v2/acts/${actorPath}/run-sync-get-dataset-items`,
+    );
     url.searchParams.set('token', apifyToken);
     url.searchParams.set('clean', 'true');
     url.searchParams.set('format', 'json');
@@ -277,16 +340,16 @@ export class MapsAdapter {
         });
         if (!res.ok) {
           const body = await res.text().catch(() => '');
-          this.logger.warn(`Apify Google Search scraper HTTP ${res.status}: ${body.slice(0, 300)}`);
-          return [];
+          throw new Error(
+            `Apify Google Search scraper HTTP ${res.status}: ${body.slice(0, 300)}`,
+          );
         }
         const data = (await res.json()) as unknown;
         return this.normalizeApifyResults(data);
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Apify Google Search scraper request failed: ${message}`);
-      return [];
+      throw new Error(`Apify Google Search scraper request failed: ${message}`);
     }
   }
 
@@ -327,7 +390,10 @@ export class MapsAdapter {
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let handle: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     handle = setTimeout(() => reject(new Error('timeout')), timeoutMs);

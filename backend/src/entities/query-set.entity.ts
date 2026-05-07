@@ -33,6 +33,18 @@ export class QuerySet {
   @Column({ type: 'timestamptz', nullable: true })
   approvedAt: Date | null;
 
+  @Column({ type: 'jsonb', nullable: true })
+  apolloFilters: Record<string, unknown> | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  icpScoringRubric: Array<Record<string, unknown>> | null;
+
+  @Column({ type: 'text', nullable: true })
+  coldEmailTemplate: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  coldEmailPersona: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

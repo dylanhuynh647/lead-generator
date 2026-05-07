@@ -128,6 +128,98 @@ function resolveLeadDomain(lead: Lead): string | null {
   );
 }
 
+function displayCompanyNameFromDomain(domain: string | null): string | null {
+  if (!domain) return null;
+  const labels = domain.replace(/^www\./i, "").split(".").filter(Boolean);
+  if (!labels.length) return null;
+  const genericSecondLevel = new Set(["co", "com", "net", "org"]);
+  const stem =
+    labels.length >= 3 && genericSecondLevel.has(labels[labels.length - 2])
+      ? labels[labels.length - 3]
+      : labels[labels.length - 2] ?? labels[0];
+  const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  return cleaned
+    .split(" ")
+    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+    .join(" ");
+}
+
+function companyIdentityTokens(value: string): string[] {
+  const stopWords = new Set([
+    "about",
+    "and",
+    "apparel",
+    "buy",
+    "canada",
+    "canadian",
+    "ca",
+    "clothing",
+    "co",
+    "com",
+    "company",
+    "contact",
+    "corp",
+    "corporation",
+    "for",
+    "home",
+    "inc",
+    "ltd",
+    "llc",
+    "official",
+    "online",
+    "products",
+    "shop",
+    "store",
+    "supplier",
+    "the",
+    "wholesale",
+    "www",
+  ]);
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 3 && !stopWords.has(token));
+}
+
+function companyNameMatchesUrlIdentity(name: string, urlName: string): boolean {
+  const nameTokens = companyIdentityTokens(name);
+  const urlTokens = companyIdentityTokens(urlName);
+  if (!nameTokens.length || !urlTokens.length) return true;
+  return urlTokens.some((urlToken) =>
+    nameTokens.some(
+      (nameToken) =>
+        nameToken === urlToken ||
+        nameToken.includes(urlToken) ||
+        urlToken.includes(nameToken),
+    ),
+  );
+}
+
+function looksLikePageTitleInsteadOfCompany(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.split(/\s+/).length >= 5) return true;
+  return /\b(best|top|near me|reviews?|guide|buyers? guide|buying guide|sale|deals?|shop|collection|collections|category|categories|products?|suppliers?|wholesalers?|distributors?|retailers?|companies|stores?|shirts?|apparel|clothing)\b/i.test(
+    normalized,
+  );
+}
+
+function displayLeadCompanyName(lead: Lead): string {
+  const domainCompanyName = displayCompanyNameFromDomain(resolveLeadDomain(lead));
+  if (
+    domainCompanyName &&
+    !companyNameMatchesUrlIdentity(lead.companyName, domainCompanyName) &&
+    looksLikePageTitleInsteadOfCompany(lead.companyName)
+  ) {
+    return domainCompanyName;
+  }
+  return lead.companyName;
+}
+
 function displayLeadLocation(lead: Lead): string {
   const location = String(lead.location ?? "").trim();
   if (location) return location;
@@ -1504,6 +1596,7 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                 const companyLink = resolveCompanyLink(lead);
                 const leadDomain = resolveLeadDomain(lead);
                 const leadLocation = displayLeadLocation(lead);
+                const leadCompanyName = displayLeadCompanyName(lead);
                 const leadStatusKind = statusKind(lead.status);
                 const leadStatusLabel = presentStatus(lead.status);
 
@@ -1514,16 +1607,16 @@ export default function LeadsTable({ leads, lists }: LeadsTableProps) {
                         type="checkbox"
                         checked={selectedLeadSet.has(lead.id)}
                         onChange={() => toggleLeadSelection(lead.id)}
-                        aria-label={`Select ${lead.companyName}`}
+                        aria-label={`Select ${leadCompanyName}`}
                         className="h-4 w-4 accent-[var(--accent)]"
                       />
                     </td>
                     <td className="px-5 py-4 align-top">
                       <div
                         className="max-w-[230px] truncate font-medium text-white"
-                        title={lead.companyName}
+                        title={leadCompanyName}
                       >
-                        {truncateWithEllipsis(lead.companyName, 36)}
+                        {truncateWithEllipsis(leadCompanyName, 36)}
                       </div>
                       <div
                         className="mt-1 max-w-[230px] truncate text-xs text-white/50"

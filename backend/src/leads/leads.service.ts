@@ -223,6 +223,69 @@ export class LeadsService {
     return slugLike ? this.toDisplayCompanyName(stripped) : stripped;
   }
 
+  private companyIdentityTokens(value: string): string[] {
+    const stopWords = new Set([
+      'about',
+      'and',
+      'apparel',
+      'buy',
+      'canada',
+      'canadian',
+      'ca',
+      'clothing',
+      'co',
+      'com',
+      'company',
+      'contact',
+      'corp',
+      'corporation',
+      'for',
+      'home',
+      'inc',
+      'ltd',
+      'llc',
+      'official',
+      'online',
+      'products',
+      'shop',
+      'store',
+      'supplier',
+      'the',
+      'wholesale',
+      'www',
+    ]);
+    return value
+      .toLowerCase()
+      .replace(/&/g, ' and ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .map((token) => token.trim())
+      .filter((token) => token.length >= 3 && !stopWords.has(token));
+  }
+
+  private companyNameMatchesUrlIdentity(name: string, urlName: string): boolean {
+    const nameTokens = this.companyIdentityTokens(name);
+    const urlTokens = this.companyIdentityTokens(urlName);
+    if (!nameTokens.length || !urlTokens.length) return true;
+    return urlTokens.some((urlToken) =>
+      nameTokens.some(
+        (nameToken) =>
+          nameToken === urlToken ||
+          nameToken.includes(urlToken) ||
+          urlToken.includes(nameToken),
+      ),
+    );
+  }
+
+  private looksLikePageTitleInsteadOfCompany(value: string): boolean {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) return false;
+    if (normalized.split(/\s+/).length >= 5) return true;
+    return /\b(best|top|near me|reviews?|guide|buyers? guide|buying guide|sale|deals?|shop|collection|collections|category|categories|products?|suppliers?|wholesalers?|distributors?|retailers?|companies|stores?|shirts?|apparel|clothing)\b/i.test(
+      normalized,
+    );
+  }
+
   private resolveCompanyName(dto: CreateLeadDto): string {
     const providedName = this.normalizeCompanyName(dto.companyName);
     const urlHint = this.normalizeCompanyName(
@@ -245,6 +308,14 @@ export class LeadsService {
     if (
       (providedLooksLikeUrl || providedLooksNoisy) &&
       this.isValidCompanyName(urlHint)
+    ) {
+      return urlHint;
+    }
+
+    if (
+      this.isValidCompanyName(urlHint) &&
+      !this.companyNameMatchesUrlIdentity(providedName, urlHint) &&
+      this.looksLikePageTitleInsteadOfCompany(rawProvided)
     ) {
       return urlHint;
     }

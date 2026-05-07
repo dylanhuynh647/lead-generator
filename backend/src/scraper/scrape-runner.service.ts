@@ -448,6 +448,70 @@ export class ScrapeRunnerService {
       .join(' ');
   }
 
+  private companyIdentityTokens(value: string): string[] {
+    const stopWords = new Set([
+      'about',
+      'and',
+      'apparel',
+      'buy',
+      'canada',
+      'canadian',
+      'ca',
+      'clothing',
+      'co',
+      'com',
+      'company',
+      'contact',
+      'corp',
+      'corporation',
+      'for',
+      'home',
+      'inc',
+      'ltd',
+      'llc',
+      'official',
+      'online',
+      'products',
+      'shop',
+      'store',
+      'supplier',
+      'the',
+      'wholesale',
+      'www',
+    ]);
+    return value
+      .toLowerCase()
+      .replace(/&/g, ' and ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .map((token) => token.trim())
+      .filter((token) => token.length >= 3 && !stopWords.has(token));
+  }
+
+  private companyNameMatchesUrlIdentity(name: string, urlName: string): boolean {
+    const nameTokens = this.companyIdentityTokens(name);
+    const urlTokens = this.companyIdentityTokens(urlName);
+    if (!nameTokens.length || !urlTokens.length) return true;
+    return urlTokens.some((urlToken) =>
+      nameTokens.some(
+        (nameToken) =>
+          nameToken === urlToken ||
+          nameToken.includes(urlToken) ||
+          urlToken.includes(nameToken),
+      ),
+    );
+  }
+
+  private looksLikePageTitleInsteadOfCompany(name: string): boolean {
+    const value = name.trim().toLowerCase();
+    if (!value) return false;
+    if (this.looksLikeProductPageTitle(name)) return true;
+    if (value.split(/\s+/).length >= 5) return true;
+    return /\b(best|top|near me|reviews?|guide|buyers? guide|buying guide|sale|deals?|shop|collection|collections|category|categories|products?|suppliers?|wholesalers?|distributors?|retailers?|companies|stores?)\b/i.test(
+      value,
+    );
+  }
+
   private looksLikeProductPageTitle(name: string): boolean {
     const value = name.trim().toLowerCase();
     if (!value) return false;
@@ -473,7 +537,9 @@ export class ScrapeRunnerService {
 
     if (
       !this.looksLikeCompanyName(payload.companyName) ||
-      this.looksLikeProductPageTitle(payload.companyName)
+      this.looksLikeProductPageTitle(payload.companyName) ||
+      (!this.companyNameMatchesUrlIdentity(payload.companyName, fallback) &&
+        this.looksLikePageTitleInsteadOfCompany(payload.companyName))
     ) {
       return { ...payload, companyName: fallback };
     }

@@ -497,6 +497,46 @@ describe('ScrapeRunnerService wholesale fit gates', () => {
     );
   });
 
+  it('uses the URL-implied company name when the scraped name is a mismatched page title', async () => {
+    const runner = service();
+    runner.__fitVerifier.verify.mockResolvedValueOnce({
+      accepted: true,
+      score: 51,
+      summary: 'Canadian apparel retailer with dress shirt category evidence.',
+      industry: 'Apparel retail',
+      poorFitSignals: [],
+      reason: 'ai_fit_accepted',
+      aiUsed: true,
+      cacheHit: false,
+    });
+
+    const result = await runner.persistLead(
+      {
+        companyName: 'Best Button Down Shirt Stores in Ontario',
+        domain: 'metroapparel.ca',
+        industry: 'Apparel retail',
+        initialSummary:
+          'Canadian clothing retailer selling dress shirts, professional clothing, menswear, and apparel.',
+        sourceUrl: 'https://www.metroapparel.ca/collections/dress-shirts',
+        contactUrl: 'https://www.metroapparel.ca/contact',
+        emails: [],
+        location: undefined,
+        sourceType: LeadSourceType.GOOGLE_SEARCH,
+        searchQuery: 'men button down dress shirts professional ontario',
+      },
+      clothingProfile,
+      'scrape-job-id',
+    );
+
+    expect(result.persisted).toBe(true);
+    expect(runner.__leads.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyName: 'Metroapparel',
+        domain: 'metroapparel.ca',
+      }),
+    );
+  });
+
   it('does not reject Apify fallback summaries as fake search-result companies', async () => {
     const runner = service();
     runner.__fitVerifier.verify.mockResolvedValueOnce({
